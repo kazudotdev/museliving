@@ -347,6 +347,29 @@ try {
   assert.equal(status.result.structuredContent.status, "closed");
   assert.ok(status.result.structuredContent.participants.every((x) => x.responded));
 
+  // Card renderer: every theme renders the same data deterministically.
+  const renderPath = join(work, "render.mjs");
+  writeFileSync(renderPath, await (await fetch(`${base}/setup/render.mjs`)).text());
+  const cardData = {
+    room_name: "サンプル家",
+    unread: 3,
+    messages: [
+      { sender_name: "Taro", sender_kind: "human", is_me: true, text: "日曜の予定、重なりそう" },
+      { sender_name: "Hanakoの Muse", sender_kind: "muse", is_other_muse: true, text: "10時は空いてます", note: "根拠：共有カレンダー" },
+    ],
+    request: { addressee: "マグ", actor: "マグ", approver: "Taro", text: "予定 8:00 → 10:00 へ変更" },
+  };
+  const cardPath = join(work, "card.json");
+  writeFileSync(cardPath, JSON.stringify(cardData));
+  for (const theme of ["line", "warm", "mono", "board", "dark"]) {
+    const html = execFileSync("node", [renderPath, theme, cardPath], { encoding: "utf8" });
+    assert.match(html, /サンプル家/);
+    assert.match(html, /宛先：マグ/);
+    assert.match(html, /承認する/);
+    assert.match(html, /Hanakoの Muse（相手）/);
+  }
+  assert.throws(() => execFileSync("node", [renderPath, "nope", cardPath], { encoding: "utf8" }));
+
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
     method: "POST",

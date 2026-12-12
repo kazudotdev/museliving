@@ -9,6 +9,7 @@ import {
   SETUP_VERSION,
   connectorTemplate,
   cryptoScript,
+  renderScript,
   invitePrompt,
   setupManual,
   skillTemplate,
@@ -764,6 +765,11 @@ export function createApp(store: Store, config: Config) {
       if (path === "/setup/manual.md") return text(setupManual(baseUrl));
       if (path === "/setup/skill.md") return text(skillTemplate(baseUrl));
       if (path === "/setup/connector.md") return text(connectorTemplate(baseUrl));
+      if (path === "/setup/render.mjs") {
+        return new Response(renderScript(), {
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        });
+      }
       if (path === "/setup/crypto.mjs") {
         return new Response(cryptoScript(), {
           headers: { "content-type": "text/javascript; charset=utf-8" },

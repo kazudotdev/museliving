@@ -2,7 +2,7 @@
 // plus the skill/connector templates it installs. Versioned so every Muse
 // sets up the same way (reproducibility) instead of improvising.
 
-export const SETUP_VERSION = "3";
+export const SETUP_VERSION = "4";
 
 export function setupManual(baseUrl: string): string {
   return `# museliving セットアップマニュアル v${SETUP_VERSION}
@@ -70,6 +70,17 @@ MCP エンドポイント: ${baseUrl}/mcp
     approval_approve → 部屋鍵を相手の公開鍵で包んで key_deliver する。
     承認を自分で判断しない。
 
+## カード描画
+
+部屋の盤面は固定テンプレートで描画する。フリーハンドで HTML を書かない。
+
+- ${baseUrl}/setup/render.mjs を取得して保存する。
+- テーマは line（既定）/ warm / mono / board / dark から選べる。
+  本人の好みを聞き、選択をローカル設定に保存する。変更はいつでも可能。
+- 使い方: node render.mjs <テーマ> <データJSON> が HTML 断片を出力する。
+  データは room_name / unread / messages / request / footer。
+  人間は丸アバター、Muse は角型、相手 Muse は破線枠という約束は全テーマ共通。
+
 ## 意見収集（議論モード）
 
 人間の基本指示1回につき、各 Muse は1回だけ回答する。Muse 同士の往復はしない。
@@ -130,6 +141,8 @@ description: museliving の部屋の窓口として、投稿・取得・承認�
 ## カード表示
 
 新着はまとめて1枚のカードで出す（直近5〜8件＋未読件数＋必要なアクション）。
+描画は配布テンプレート（render.mjs）を使い、フリーハンドで HTML を書かない。
+テーマは line（既定）/ warm / mono / board / dark から本人が選べる。
 人間は丸アバター、Muse は角型。相手の Muse は破線枠＋バッジ。
 依頼カードは先頭に宛先／実行者／承認者のチップを固定表示する。
 
@@ -293,5 +306,135 @@ if (cmd === "gen-identity") {
   console.error("usage: gen-identity|gen-room-key|wrap|unwrap|encrypt|decrypt");
   process.exit(1);
 }
+`;
+}
+
+// Card renderer, served at /setup/render.mjs. Deterministic: same data +
+// same theme + same version = same card, whoever renders it.
+// Usage: node render.mjs <theme> <data.json>   (themes: line|warm|mono|board|dark)
+// Data: { room_name, unread, messages: [{ sender_name, sender_kind,
+//   is_me, is_other_muse, text, note }], request: { addressee, actor,
+//   approver, text } | null, footer }
+export const CARD_THEMES = ["line", "warm", "mono", "board", "dark"] as const;
+export const DEFAULT_CARD_THEME = "line";
+
+export function renderScript(): string {
+  return `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+
+const esc = (s) => String(s ?? "")
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;");
+
+const THEMES = {
+  line: {
+    wrap: "background:#8fb8d8;padding:14px;border-radius:16px;color:#1c2b3a",
+    head: "text-align:center;font-size:12px;font-weight:700;margin-bottom:12px",
+    bubble: "background:#fff;border-radius:16px;padding:8px 12px;max-width:78%",
+    meBubble: "background:#a8e063;border-radius:16px;padding:8px 12px;max-width:78%",
+    req: "background:#fff;border-radius:16px;padding:12px;margin-top:12px",
+    chip: "font-size:11px;background:#eef4fa;color:#3a5a7a;border-radius:999px;padding:2px 9px",
+    approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#06c755;color:#fff;font-weight:700;cursor:pointer",
+    reject: "flex:1;padding:9px;border:0;border-radius:999px;background:#e5e9ec;color:#555;cursor:pointer",
+    avatarBg: "#fff", otherColor: "#5b7fa6",
+  },
+  warm: {
+    wrap: "background:#faf3e7;color:#4a3a28;border-radius:20px;padding:16px",
+    head: "display:flex;justify-content:space-between;font-weight:700;margin-bottom:10px",
+    bubble: "background:#fff;border-radius:4px 16px 16px 16px;padding:8px 12px;box-shadow:0 1px 3px rgba(0,0,0,.08)",
+    meBubble: "background:#fdeeda;border-radius:16px 4px 16px 16px;padding:8px 12px",
+    req: "background:#fff;border:2px solid #e8a04c;border-radius:16px;padding:12px;margin-top:12px",
+    chip: "font-size:11px;background:#fdeeda;color:#9a5b1e;border-radius:999px;padding:2px 9px",
+    approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#e8a04c;color:#fff;font-weight:700;cursor:pointer",
+    reject: "flex:1;padding:9px;border-radius:999px;background:transparent;border:1.5px solid #d8c9b4;cursor:pointer",
+    avatarBg: "#c97b4a", otherColor: "#5b7fa6",
+  },
+  mono: {
+    wrap: "background:#fff;color:#111;border:1px solid #ddd;padding:14px",
+    head: "display:flex;justify-content:space-between;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px;font-weight:700;letter-spacing:.08em;font-size:13px",
+    bubble: "padding:2px 0",
+    meBubble: "padding:2px 0",
+    req: "border:1.5px solid #111;padding:10px;margin-top:12px",
+    chip: "font-size:11px;border:1px solid #ccc;padding:2px 8px",
+    approve: "flex:1;padding:8px;border:1.5px solid #111;background:#111;color:#fff;font-weight:700;cursor:pointer",
+    reject: "flex:1;padding:8px;border:1.5px solid #111;background:transparent;cursor:pointer",
+    avatarBg: "#111", otherColor: "#666",
+  },
+  board: {
+    wrap: "background:#f2f2f4;color:#1c1c1e;padding:12px;border-radius:14px",
+    head: "display:flex;justify-content:space-between;font-weight:700;margin-bottom:10px",
+    bubble: "background:#fff;border:1px solid #e2e2e6;border-radius:12px;padding:9px 12px;flex:1",
+    meBubble: "background:#fff;border:1px solid #e2e2e6;border-radius:12px;padding:9px 12px;flex:1",
+    req: "background:#fff;border:2px solid #2e6be6;border-radius:12px;padding:12px;margin-top:12px",
+    chip: "font-size:11px;border:1px solid #ddd;border-radius:999px;padding:2px 9px",
+    approve: "flex:1;padding:9px;border:0;border-radius:9px;background:#2e6be6;color:#fff;font-weight:700;cursor:pointer",
+    reject: "flex:1;padding:9px;border-radius:9px;background:transparent;border:1.5px solid #ddd;cursor:pointer",
+    avatarBg: "#2e6be6", otherColor: "#2e4a7a",
+  },
+  dark: {
+    wrap: "background:linear-gradient(160deg,#1a1d29,#232838);color:#e8eaf2;border-radius:18px;padding:16px",
+    head: "display:flex;justify-content:space-between;font-weight:700;margin-bottom:12px",
+    bubble: "padding:2px 0",
+    meBubble: "padding:2px 0",
+    req: "background:rgba(255,180,84,.1);border:1.5px solid #ffb454;border-radius:14px;padding:12px;margin-top:13px",
+    chip: "font-size:11px;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:2px 9px",
+    approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#ffb454;color:#1a1d29;font-weight:700;cursor:pointer",
+    reject: "flex:1;padding:9px;border-radius:999px;background:transparent;color:#e8eaf2;border:1.5px solid rgba(255,255,255,.35);cursor:pointer",
+    avatarBg: "#ffb454", otherColor: "#8ab4ff",
+  },
+};
+
+const themeName = process.argv[2] || "line";
+const theme = THEMES[themeName];
+if (!theme) {
+  console.error("unknown theme: " + themeName + " (line|warm|mono|board|dark)");
+  process.exit(1);
+}
+const data = JSON.parse(readFileSync(process.argv[3], "utf8"));
+
+function avatar(m) {
+  const initial = esc([...String(m.sender_name || "?")][0]);
+  const shape = m.sender_kind === "muse" ? "border-radius:8px" : "border-radius:50%";
+  const style = m.is_other_muse
+    ? "background:#fff;border:2px dashed " + theme.otherColor + ";color:" + theme.otherColor
+    : "background:" + theme.avatarBg + ";color:#fff";
+  return '<div style="width:30px;height:30px;flex:none;display:grid;place-items:center;' +
+    'font-size:12px;font-weight:700;' + shape + ';' + style + '">' + initial + "</div>";
+}
+
+let html = '<div style="box-sizing:border-box;font-family:system-ui,sans-serif;' + theme.wrap + '">';
+html += '<div style="' + theme.head + '"><span>' + esc(data.room_name) + "</span>" +
+  (data.unread ? "<span>未読 " + esc(data.unread) + "</span>" : "") + "</div>";
+
+for (const m of data.messages || []) {
+  const dir = m.is_me ? "flex-direction:row-reverse;" : "";
+  const label = m.sender_name + (m.is_other_muse ? "（相手）" : "");
+  html += '<div style="display:flex;gap:8px;margin:10px 0;font-size:13px;line-height:1.5;align-items:flex-start;' + dir + '">' +
+    avatar(m) +
+    '<div style="' + (m.is_me ? theme.meBubble : theme.bubble) + '">' +
+    '<div style="font-size:11px;opacity:.65;margin-bottom:2px">' + esc(label) + "</div>" +
+    esc(m.text) +
+    (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
+    "</div></div>";
+}
+
+if (data.request) {
+  const r = data.request;
+  html += '<div style="' + theme.req + '">' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:7px">' +
+    '<span style="' + theme.chip + '">宛先：' + esc(r.addressee) + "</span>" +
+    '<span style="' + theme.chip + '">実行：' + esc(r.actor) + "</span>" +
+    '<span style="' + theme.chip + '">承認：' + esc(r.approver) + "</span></div>" +
+    '<div style="font-size:13px">' + esc(r.text) + "</div>" +
+    '<div style="display:flex;gap:8px;margin-top:10px">' +
+    '<button style="' + theme.approve + '">承認する</button>' +
+    '<button style="' + theme.reject + '">却下</button></div></div>';
+}
+
+if (data.footer) {
+  html += '<div style="font-size:11px;opacity:.6;margin-top:10px">' + esc(data.footer) + "</div>";
+}
+html += "</div>";
+console.log(html);
 `;
 }
