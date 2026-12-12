@@ -1,7 +1,8 @@
 // Smoke test: room creation -> owner invite -> OAuth join (PKCE) ->
 // MCP invite -> second member OAuth join -> post/fetch/ack -> refresh ->
 // hop limit -> leave. Run: npm test
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -164,13 +165,88 @@ try {
   // Owner invites the second member through MCP (no curl, no token handling).
   const tools = await mcp(taroToken, "tools/list");
   assert.ok(tools.result.tools.map((t) => t.name).includes("room_invite"));
-  const invite = await mcp(taroToken, "tools/call", { name: "room_invite", arguments: {} });
+  const invite = await mcp(taroToken, "tools/call", {
+    name: "room_invite",
+    arguments: { expected_name: "Hanako" },
+  });
   const inviteUrl = invite.result.structuredContent.invite_url;
   const invitePageText = await (await fetch(inviteUrl)).text();
   assert.match(invitePageText, /招待者: <strong>Taro<\/strong>/);
 
   const hanako = await oauthJoin(inviteCodeFromUrl(inviteUrl), "Hanako", "HanakoのMuse");
   const hanakoToken = hanako.access_token;
+
+  // New member is pending: room access is denied until owner approval.
+  const status0 = await mcp(hanakoToken, "tools/call", { name: "member_status", arguments: {} });
+  assert.equal(status0.result.structuredContent.status, "pending");
+  const denied = await mcp(hanakoToken, "tools/call", {
+    name: "room_fetch",
+    arguments: { after_seq: 0 },
+  });
+  assert.ok(denied.error, "pending member must not read the room");
+
+  // Owner is auto-approved (first join at room creation).
+  const ownerStatus = await mcp(taroToken, "tools/call", { name: "member_status", arguments: {} });
+  assert.equal(ownerStatus.result.structuredContent.status, "active");
+
+  // Key preparation with the distributed crypto script.
+  const work = mkdtempSync(join(tmpdir(), "museliving-keys-"));
+  const cryptoPath = join(work, "crypto.mjs");
+  writeFileSync(cryptoPath, await (await fetch(`${base}/setup/crypto.mjs`)).text());
+  const runCrypto = (...args) =>
+    execFileSync("node", [cryptoPath, ...args], { encoding: "utf8" }).trim();
+  const hanakoPub = runCrypto("gen-identity", join(work, "hanako-id.json"));
+  const reg = await mcp(hanakoToken, "tools/call", {
+    name: "key_register",
+    arguments: { public_key: hanakoPub },
+  });
+  assert.ok(reg.result.structuredContent.fingerprint);
+  runCrypto("gen-room-key", join(work, "room.json"));
+
+  // Approval list shows expected vs registered name; approve, then deliver key.
+  const pending = await mcp(taroToken, "tools/call", { name: "approval_list", arguments: {} });
+  assert.equal(pending.result.structuredContent.pending.length, 1);
+  assert.equal(pending.result.structuredContent.pending[0].expected_name, "Hanako");
+  assert.equal(pending.result.structuredContent.pending[0].name_matches, true);
+  const hanakoId = pending.result.structuredContent.pending[0].member_id;
+  const approved = await mcp(taroToken, "tools/call", {
+    name: "approval_approve",
+    arguments: { member_id: hanakoId },
+  });
+  assert.equal(approved.result.structuredContent.public_key, hanakoPub);
+  const wrapped = runCrypto("wrap", join(work, "room.json"), hanakoPub);
+  const delivered = await mcp(taroToken, "tools/call", {
+    name: "key_deliver",
+    arguments: { to_member_id: hanakoId, epoch: 0, wrapped },
+  });
+  assert.equal(delivered.result.structuredContent.ok, true);
+
+  const status1 = await mcp(hanakoToken, "tools/call", { name: "member_status", arguments: {} });
+  assert.equal(status1.result.structuredContent.status, "active");
+  const envelopes = await mcp(hanakoToken, "tools/call", { name: "key_fetch", arguments: {} });
+  assert.equal(envelopes.result.structuredContent.envelopes.length, 1);
+  const env0 = envelopes.result.structuredContent.envelopes[0];
+  runCrypto("unwrap", join(work, "hanako-id.json"), env0.wrapped, join(work, "hanako-room.json"));
+  await mcp(hanakoToken, "tools/call", { name: "key_ack", arguments: { envelope_id: env0.id } });
+  const envelopes2 = await mcp(hanakoToken, "tools/call", { name: "key_fetch", arguments: {} });
+  assert.equal(envelopes2.result.structuredContent.envelopes.length, 0);
+
+  // Encrypted round-trip with the distributed room key.
+  const cipherBody = runCrypto("encrypt", join(work, "room.json"), "こんにちは、リビング");
+  const encPost = await mcp(taroToken, "tools/call", {
+    name: "room_post",
+    arguments: { body: cipherBody, kind: "chat", sender_kind: "human" },
+  });
+  const encFetch = await mcp(hanakoToken, "tools/call", {
+    name: "room_fetch",
+    arguments: { after_seq: encPost.result.structuredContent.seq - 1 },
+  });
+  const plain = runCrypto(
+    "decrypt",
+    join(work, "hanako-room.json"),
+    encFetch.result.structuredContent.messages[0].body,
+  );
+  assert.equal(plain, "こんにちは、リビング");
 
   // Join notifications were posted by the server.
   const fetched0 = await mcp(taroToken, "tools/call", {

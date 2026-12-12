@@ -22,6 +22,8 @@ export interface Member {
   display_name: string; // human name, e.g. "Taro"
   muse_name: string; // their Muse's name, e.g. "mag"
   role: "owner" | "member";
+  status: "pending" | "active";
+  expected_name: string | null;
   joined_at: number;
   left_at: number | null;
 }
@@ -31,6 +33,7 @@ export interface Invite {
   room_id: string;
   invited_by: string;
   role: "owner" | "member";
+  expected_name: string | null;
   expires_at: number;
   used_at: number | null;
   used_by: string | null;
@@ -66,6 +69,8 @@ CREATE TABLE IF NOT EXISTS members (
   display_name TEXT NOT NULL,
   muse_name TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  status TEXT NOT NULL DEFAULT 'active',
+  expected_name TEXT,
   joined_at INTEGER NOT NULL,
   left_at INTEGER
 );
@@ -75,6 +80,7 @@ CREATE TABLE IF NOT EXISTS invites (
   room_id TEXT NOT NULL REFERENCES rooms(id),
   invited_by TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  expected_name TEXT,
   expires_at INTEGER NOT NULL,
   used_at INTEGER,
   used_by TEXT
@@ -99,6 +105,22 @@ CREATE TABLE IF NOT EXISTS acks (
   member_id TEXT NOT NULL,
   acked_at INTEGER NOT NULL,
   PRIMARY KEY (message_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS member_keys (
+  member_id TEXT PRIMARY KEY,
+  public_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS key_envelopes (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  to_member_id TEXT NOT NULL,
+  from_member_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  wrapped TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  acked_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS oauth_clients (
   client_id TEXT PRIMARY KEY,
@@ -162,8 +184,8 @@ export class Store {
 
   async addMember(m: Member): Promise<void> {
     await this.db.run(
-      "INSERT INTO members (id, room_id, display_name, muse_name, role, joined_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [m.id, m.room_id, m.display_name, m.muse_name, m.role, m.joined_at, m.left_at],
+      "INSERT INTO members (id, room_id, display_name, muse_name, role, status, expected_name, joined_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [m.id, m.room_id, m.display_name, m.muse_name, m.role, m.status, m.expected_name, m.joined_at, m.left_at],
     );
     await this.db.run("INSERT INTO cursors (member_id, room_id, last_seq) VALUES (?, ?, 0)", [
       m.id,
@@ -269,8 +291,8 @@ export class Store {
 
   async createInvite(inv: Invite): Promise<void> {
     await this.db.run(
-      "INSERT INTO invites (code_hash, room_id, invited_by, role, expires_at, used_at, used_by) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
-      [inv.code_hash, inv.room_id, inv.invited_by, inv.role, inv.expires_at],
+      "INSERT INTO invites (code_hash, room_id, invited_by, role, expected_name, expires_at, used_at, used_by) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+      [inv.code_hash, inv.room_id, inv.invited_by, inv.role, inv.expected_name, inv.expires_at],
     );
   }
 
@@ -339,6 +361,90 @@ export class Store {
       [memberId, since],
     );
     return row?.n ?? 0;
+  }
+
+  async hasActiveOwner(roomId: string): Promise<boolean> {
+    const row = await this.db.get<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM members WHERE room_id = ? AND role = 'owner' AND status = 'active' AND left_at IS NULL",
+      [roomId],
+    );
+    return (row?.n ?? 0) > 0;
+  }
+
+  async listPending(roomId: string): Promise<Member[]> {
+    return this.db.all<Member>(
+      "SELECT * FROM members WHERE room_id = ? AND status = 'pending' AND left_at IS NULL ORDER BY joined_at",
+      [roomId],
+    );
+  }
+
+  async setStatus(memberId: string, status: "pending" | "active"): Promise<void> {
+    await this.db.run("UPDATE members SET status = ? WHERE id = ?", [status, memberId]);
+  }
+
+  async expirePending(now: number, ttlMs: number): Promise<void> {
+    const rows = await this.db.all<{ id: string }>(
+      "SELECT id FROM members WHERE status = 'pending' AND left_at IS NULL AND joined_at <= ?",
+      [now - ttlMs],
+    );
+    for (const r of rows) await this.markLeft(r.id, now);
+  }
+
+  // ---- room key distribution ----
+
+  async registerKey(memberId: string, publicKey: string, fingerprint: string, now: number) {
+    await this.db.run(
+      `INSERT INTO member_keys (member_id, public_key, fingerprint, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(member_id) DO UPDATE SET public_key = excluded.public_key,
+         fingerprint = excluded.fingerprint, created_at = excluded.created_at`,
+      [memberId, publicKey, fingerprint, now],
+    );
+  }
+
+  async getKey(memberId: string) {
+    return this.db.get<{ member_id: string; public_key: string; fingerprint: string }>(
+      "SELECT * FROM member_keys WHERE member_id = ?",
+      [memberId],
+    );
+  }
+
+  async listKeys(roomId: string) {
+    return this.db.all<{
+      member_id: string; public_key: string; fingerprint: string;
+      display_name: string; status: string;
+    }>(
+      `SELECT k.member_id, k.public_key, k.fingerprint, mem.display_name, mem.status
+       FROM member_keys k JOIN members mem ON mem.id = k.member_id
+       WHERE mem.room_id = ? AND mem.left_at IS NULL`,
+      [roomId],
+    );
+  }
+
+  async deliverKey(env: {
+    id: string; room_id: string; to_member_id: string; from_member_id: string;
+    epoch: number; wrapped: string; created_at: number;
+  }) {
+    await this.db.run(
+      `INSERT INTO key_envelopes (id, room_id, to_member_id, from_member_id, epoch, wrapped, created_at, acked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [env.id, env.room_id, env.to_member_id, env.from_member_id, env.epoch, env.wrapped, env.created_at],
+    );
+  }
+
+  async fetchKeyEnvelopes(memberId: string) {
+    return this.db.all<{
+      id: string; from_member_id: string; epoch: number; wrapped: string; created_at: number;
+    }>(
+      "SELECT id, from_member_id, epoch, wrapped, created_at FROM key_envelopes WHERE to_member_id = ? AND acked_at IS NULL ORDER BY epoch",
+      [memberId],
+    );
+  }
+
+  async ackKeyEnvelope(id: string, memberId: string, now: number) {
+    await this.db.run(
+      "UPDATE key_envelopes SET acked_at = ?, wrapped = '' WHERE id = ? AND to_member_id = ?",
+      [now, id, memberId],
+    );
   }
 
   // Delete message bodies that every current member has acked (or sent),

@@ -246,17 +246,26 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
       }
       await store.useAuthCode(record.code_hash, Date.now());
       const memberId = crypto.randomUUID();
+      // Auto-approve only the owner's first join (room creation flow):
+      // an owner invite while the room has no active owner yet.
+      // Everyone else waits for the owner's approval before key exchange.
+      const autoApprove =
+        invite.role === "owner" && !(await store.hasActiveOwner(invite.room_id));
       await store.addMember({
         id: memberId,
         room_id: invite.room_id,
         display_name: record.display_name,
         muse_name: record.muse_name,
         role: invite.role,
+        status: autoApprove ? "active" : "pending",
+        expected_name: invite.expected_name,
         joined_at: Date.now(),
         left_at: null,
       });
       await store.useInvite(invite.code_hash, memberId, Date.now());
-      await hooks.onMemberJoined(memberId, invite.room_id, record.display_name);
+      if (autoApprove) {
+        await hooks.onMemberJoined(memberId, invite.room_id, record.display_name);
+      }
       return issueTokens(memberId);
     }
 

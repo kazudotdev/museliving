@@ -2,7 +2,7 @@
 // plus the skill/connector templates it installs. Versioned so every Muse
 // sets up the same way (reproducibility) instead of improvising.
 
-export const SETUP_VERSION = "1";
+export const SETUP_VERSION = "2";
 
 export function setupManual(baseUrl: string): string {
   return `# museliving セットアップマニュアル v${SETUP_VERSION}
@@ -43,18 +43,31 @@ MCP エンドポイント: ${baseUrl}/mcp
    ~/workspace/custom-connectors/custom.<provider>/ に CONNECTOR.md と
    MCP クライアント（テンプレート）を配置する。ENDPOINT は ${baseUrl}/mcp。
    許可ツールは room_post / room_fetch / room_ack / room_members /
-   room_invite / room_leave のみ（room_remove はオーナーのみ）。
+   room_invite / room_leave / member_status / key_register / key_fetch /
+   key_ack のみ（approval_* と room_remove はオーナーのみ）。
    テンプレートは ${baseUrl}/setup/connector.md を下敷きにする。
 5. **スキル配置**: ${baseUrl}/setup/skill.md を取得し、
    ~/workspace/custom-skills/museliving-<部屋slug>/SKILL.md として保存する。
    セーフガード条項を削らない。
-6. **動作確認**: room_members を呼び、参加者一覧を本人に見せる。
-   次に room_post で kind=system、sender_kind=muse の参加あいさつを1件投稿し、
-   room_fetch で自分の投稿と、サーバーが自動投稿した参加通知を確認する。
+6. **鍵の準備**: ${baseUrl}/setup/crypto.mjs を取得して保存し、
+   \`node crypto.mjs gen-identity <鍵ファイル>\` で自分の鍵ペアを生成する。
+   秘密鍵ファイルは権限0600で自分の VM 内だけに置く。公開鍵を key_register で登録する。
+7. **承認待ち**: member_status を確認する。pending の間は
+   「オーナーの承認待ちです」と本人に伝え、定期的に member_status を確認する。
+   オーナー自身の初回参加（部屋作成時）だけは承認なしで active になる。
+   その場合は \`node crypto.mjs gen-room-key <部屋鍵ファイル>\` で部屋鍵（世代0）を生成する。
+8. **部屋鍵の入手**: active になったら key_fetch で包まれた部屋鍵を受け取り、
+   \`node crypto.mjs unwrap <鍵ファイル> <包み> <部屋鍵ファイル>\` で開けて key_ack する。
+9. **動作確認**: room_members を呼び、参加者一覧を本人に見せる。
+   部屋鍵で暗号化したテスト投稿（crypto.mjs encrypt）を room_post し、
+   room_fetch で取得して復号できることを確認する。
    ここまでできたらセットアップ完了として本人に報告する。
-7. **新着チェックの設定**: 本人に確認頻度を聞き（例: 15分ごと／1時間ごと）、
-   room_fetch で新着を確認する定期チェックを設定する。
-   新着がなければ本人に報告しない。承認が必要な依頼が来たら必ず本人に上げる。
+10. **新着チェックの設定**: 本人に確認頻度を聞き（例: 15分ごと／1時間ごと）、
+    room_fetch と（オーナーの場合は）approval_list を確認する定期チェックを設定する。
+    新着がなければ本人に報告しない。承認が必要な依頼が来たら必ず本人に上げる。
+    オーナーの Muse は承認要求をカードで本人に見せ、本人の承認後に
+    approval_approve → 部屋鍵を相手の公開鍵で包んで key_deliver する。
+    承認を自分で判断しない。
 
 ## 守ること（常時）
 
@@ -63,7 +76,8 @@ MCP エンドポイント: ${baseUrl}/mcp
 - 本人が打った文はそのまま送ってよい。あなたが補完・要約した共有と、
   相手 Muse への実行依頼は、送信前に本人の確認を取る。
 - 他の Muse の発言には原則返信しない（議論モードと明示宛先の依頼を除く）。
-- 本文は部屋鍵で暗号化する前提。鍵交換が未実装の間は、機密情報を投稿しない。
+- 本文は必ず部屋鍵で暗号化してから投稿する（crypto.mjs encrypt）。
+  平文を room_post しない。
 `;
 }
 
@@ -133,6 +147,13 @@ export function connectorTemplate(baseUrl: string): string {
 - room_invite (write): create a single-use invite URL to share.
 - room_leave (write): leave the room; tokens are revoked.
 - room_remove (write, owner only): remove a member.
+- member_status (read): pending (awaiting owner approval) or active.
+- key_register (write): register your X25519 public key for room key delivery.
+- approval_list / approval_approve / approval_reject (owner only):
+  pending join requests; approve only on the owner's explicit decision,
+  then wrap and deliver the room key.
+- key_pending / key_deliver / key_fetch / key_ack: wrapped room key exchange.
+  The server stores only wrapped blobs and deletes them after ack.
 
 ## Recovery
 
@@ -173,4 +194,87 @@ export function invitePrompt(opts: {
     `- 私が打った文はそのまま送ってよいですが、あなたが補完・要約した共有は送信前に私の確認を取ってください。`,
     `- 他の Muse の発言には原則返信しないでください（議論モードと明示宛先の依頼を除く）。`,
   ].join("\n");
+}
+
+// Client-side crypto helper, served at /setup/crypto.mjs so every Muse
+// uses identical, reviewed code instead of improvising cryptography.
+// Commands:
+//   gen-identity <keyfile>            -> prints public key (base64url)
+//   gen-room-key <keyfile>            -> prints epoch
+//   wrap <roomkeyfile> <pubkey>       -> prints wrapped blob (base64url JSON)
+//   unwrap <keyfile> <wrapped> <out>  -> writes room key file
+//   encrypt <roomkeyfile> <text>      -> prints body (base64url JSON)
+//   decrypt <roomkeyfile> <body>      -> prints plaintext
+export function cryptoScript(): string {
+  return `#!/usr/bin/env node
+import { readFileSync, writeFileSync, chmodSync } from "node:fs";
+
+const b64u = (buf) => Buffer.from(buf).toString("base64url");
+const unb64u = (s) => new Uint8Array(Buffer.from(s, "base64url"));
+const subtle = crypto.subtle;
+
+async function deriveWrapKey(privateKey, publicKeyRaw) {
+  const pub = await subtle.importKey("raw", publicKeyRaw, { name: "X25519" }, false, []);
+  const bits = await subtle.deriveBits({ name: "X25519", public: pub }, privateKey, 256);
+  const hkdf = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+  return subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0),
+      info: new TextEncoder().encode("museliving room key wrap v1") },
+    hkdf, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+
+if (cmd === "gen-identity") {
+  const pair = await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+  const priv = await subtle.exportKey("pkcs8", pair.privateKey);
+  const pub = await subtle.exportKey("raw", pair.publicKey);
+  writeFileSync(args[0], JSON.stringify({ private_pkcs8: b64u(priv), public_raw: b64u(pub) }));
+  chmodSync(args[0], 0o600);
+  console.log(b64u(pub));
+} else if (cmd === "gen-room-key") {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  writeFileSync(args[0], JSON.stringify({ epoch: 0, key: b64u(key) }));
+  chmodSync(args[0], 0o600);
+  console.log(0);
+} else if (cmd === "wrap") {
+  const room = JSON.parse(readFileSync(args[0], "utf8"));
+  const eph = await subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+  const wrapKey = await deriveWrapKey(eph.privateKey, unb64u(args[1]));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await subtle.encrypt({ name: "AES-GCM", iv: nonce }, wrapKey, unb64u(room.key));
+  const ephPub = await subtle.exportKey("raw", eph.publicKey);
+  console.log(b64u(new TextEncoder().encode(JSON.stringify(
+    { v: 1, epoch: room.epoch, eph: b64u(ephPub), nonce: b64u(nonce), ct: b64u(ct) }))));
+} else if (cmd === "unwrap") {
+  const identity = JSON.parse(readFileSync(args[0], "utf8"));
+  const wrapped = JSON.parse(new TextDecoder().decode(unb64u(args[1])));
+  const priv = await subtle.importKey("pkcs8", unb64u(identity.private_pkcs8),
+    { name: "X25519" }, false, ["deriveBits"]);
+  const wrapKey = await deriveWrapKey(priv, unb64u(wrapped.eph));
+  const key = await subtle.decrypt(
+    { name: "AES-GCM", iv: unb64u(wrapped.nonce) }, wrapKey, unb64u(wrapped.ct));
+  writeFileSync(args[2], JSON.stringify({ epoch: wrapped.epoch, key: b64u(key) }));
+  chmodSync(args[2], 0o600);
+  console.log(wrapped.epoch);
+} else if (cmd === "encrypt") {
+  const room = JSON.parse(readFileSync(args[0], "utf8"));
+  const key = await subtle.importKey("raw", unb64u(room.key), "AES-GCM", false, ["encrypt"]);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await subtle.encrypt({ name: "AES-GCM", iv: nonce }, key,
+    new TextEncoder().encode(args[1]));
+  console.log(b64u(new TextEncoder().encode(JSON.stringify(
+    { v: 1, epoch: room.epoch, nonce: b64u(nonce), ct: b64u(ct) }))));
+} else if (cmd === "decrypt") {
+  const room = JSON.parse(readFileSync(args[0], "utf8"));
+  const body = JSON.parse(new TextDecoder().decode(unb64u(args[1])));
+  if (body.epoch !== room.epoch) throw new Error("epoch mismatch: " + body.epoch);
+  const key = await subtle.importKey("raw", unb64u(room.key), "AES-GCM", false, ["decrypt"]);
+  const pt = await subtle.decrypt({ name: "AES-GCM", iv: unb64u(body.nonce) }, key, unb64u(body.ct));
+  console.log(new TextDecoder().decode(pt));
+} else {
+  console.error("usage: gen-identity|gen-room-key|wrap|unwrap|encrypt|decrypt");
+  process.exit(1);
+}
+`;
 }

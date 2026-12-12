@@ -8,6 +8,7 @@ import { createOAuth, randomToken, sha256Hex } from "./oauth.ts";
 import {
   SETUP_VERSION,
   connectorTemplate,
+  cryptoScript,
   invitePrompt,
   setupManual,
   skillTemplate,
@@ -72,6 +73,7 @@ export function createApp(store: Store, config: Config) {
     roomId: string,
     invitedBy: string,
     role: "owner" | "member",
+    expectedName: string | null = null,
   ): Promise<{ code: string; url: string; expiresAt: number }> {
     const code = randomToken(18);
     const expiresAt = Date.now() + 7 * DAY;
@@ -80,6 +82,7 @@ export function createApp(store: Store, config: Config) {
       room_id: roomId,
       invited_by: invitedBy,
       role,
+      expected_name: expectedName,
       expires_at: expiresAt,
       used_at: null,
       used_by: null,
@@ -209,8 +212,90 @@ export function createApp(store: Store, config: Config) {
       name: "room_invite",
       description:
         "Create a single-use invite URL for a new participant. Share the URL with the invitee through a channel they already trust. " +
-        "Only call this when your owner asks to invite someone.",
+        "Only call this when your owner asks to invite someone. Set expected_name to who the invite is for, " +
+        "so the approval card can compare it with the registered name.",
+      inputSchema: {
+        type: "object",
+        properties: { expected_name: { type: "string" } },
+      },
+    },
+    {
+      name: "member_status",
+      description: "Your own membership status: pending (waiting for owner approval) or active.",
       inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "key_register",
+      description:
+        "Register your Muse's X25519 public key (base64url, raw 32 bytes) for room key delivery. " +
+        "Generate it with the setup package crypto script; the private key never leaves your VM.",
+      inputSchema: {
+        type: "object",
+        properties: { public_key: { type: "string" } },
+        required: ["public_key"],
+      },
+    },
+    {
+      name: "approval_list",
+      description:
+        "Owner only: list pending join requests with registered name, expected name, Muse name and key fingerprint. " +
+        "Show these to your owner and let them decide; never approve on your own.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "approval_approve",
+      description:
+        "Owner only: approve a pending member. Call only after your owner explicitly approves. " +
+        "After approving, wrap the current room key to their public key and key_deliver it.",
+      inputSchema: {
+        type: "object",
+        properties: { member_id: { type: "string" } },
+        required: ["member_id"],
+      },
+    },
+    {
+      name: "approval_reject",
+      description: "Owner only: reject a pending member. Their registration and tokens are destroyed.",
+      inputSchema: {
+        type: "object",
+        properties: { member_id: { type: "string" } },
+        required: ["member_id"],
+      },
+    },
+    {
+      name: "key_pending",
+      description:
+        "List active members and their public keys, so you can see who still needs the room key wrapped for them.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "key_deliver",
+      description:
+        "Deliver the room key wrapped to a member's public key (produced by the setup crypto script). " +
+        "The server stores only the wrapped blob and deletes it after acknowledgement.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          to_member_id: { type: "string" },
+          epoch: { type: "number" },
+          wrapped: { type: "string" },
+        },
+        required: ["to_member_id", "epoch", "wrapped"],
+      },
+    },
+    {
+      name: "key_fetch",
+      description: "Fetch wrapped room keys addressed to you. Unwrap locally with your private key.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "key_ack",
+      description: "Acknowledge a wrapped key envelope after successful unwrap; the server deletes the blob.",
+      inputSchema: {
+        type: "object",
+        properties: { envelope_id: { type: "string" } },
+        required: ["envelope_id"],
+      },
     },
     {
       name: "room_leave",
@@ -228,7 +313,13 @@ export function createApp(store: Store, config: Config) {
     },
   ];
 
+  const PENDING_ALLOWED = new Set(["member_status", "key_register", "key_fetch", "room_leave"]);
+
   async function callTool(member: Member, name: string, args: Record<string, unknown>) {
+    await store.expirePending(Date.now(), 7 * DAY).catch(() => undefined);
+    if (member.status === "pending" && !PENDING_ALLOWED.has(name)) {
+      throw new HttpError(403, "membership pending owner approval");
+    }
     switch (name) {
       case "room_post": {
         const msg = await postMessage(member, {
@@ -258,13 +349,108 @@ export function createApp(store: Store, config: Config) {
             display_name: m.display_name,
             muse_name: m.muse_name,
             role: m.role,
+            status: m.status,
             is_you: m.id === member.id,
           })),
         };
       }
       case "room_invite": {
-        const inv = await createInvite(member.room_id, member.id, "member");
+        const inv = await createInvite(
+          member.room_id,
+          member.id,
+          "member",
+          (args.expected_name as string) ?? null,
+        );
         return { invite_url: inv.url, expires_at: inv.expiresAt };
+      }
+      case "member_status": {
+        return { status: member.status, role: member.role, member_id: member.id };
+      }
+      case "key_register": {
+        const publicKey = String(args.public_key ?? "");
+        if (!/^[A-Za-z0-9_-]{40,}$/.test(publicKey)) {
+          throw new HttpError(400, "public_key must be base64url raw X25519");
+        }
+        const fingerprint = (await sha256Hex(publicKey)).slice(0, 16);
+        await store.registerKey(member.id, publicKey, fingerprint, Date.now());
+        return { fingerprint };
+      }
+      case "approval_list": {
+        if (member.role !== "owner") throw new HttpError(403, "owner only");
+        const pending = await store.listPending(member.room_id);
+        const out = [];
+        for (const m of pending) {
+          const key = await store.getKey(m.id);
+          out.push({
+            member_id: m.id,
+            display_name: m.display_name,
+            muse_name: m.muse_name,
+            expected_name: m.expected_name,
+            name_matches: m.expected_name ? m.expected_name === m.display_name : null,
+            key_fingerprint: key?.fingerprint ?? null,
+            requested_at: m.joined_at,
+          });
+        }
+        return { pending: out };
+      }
+      case "approval_approve": {
+        if (member.role !== "owner") throw new HttpError(403, "owner only");
+        const target = await store.getMember(String(args.member_id ?? ""));
+        if (!target || target.room_id !== member.room_id || target.status !== "pending") {
+          throw new HttpError(404, "pending member not found");
+        }
+        await store.setStatus(target.id, "active");
+        const active = { ...target, status: "active" as const };
+        await postMessage(active, {
+          kind: "system",
+          senderKind: "muse",
+          body: btoa(String.fromCharCode(...new TextEncoder().encode(`${target.display_name} joined the room`))),
+          envelope: { system: "member_joined", member_id: target.id, display_name: target.display_name },
+        }).catch(() => undefined);
+        const key = await store.getKey(target.id);
+        return {
+          ok: true,
+          member_id: target.id,
+          public_key: key?.public_key ?? null,
+          next: "wrap the current room key to public_key and key_deliver it",
+        };
+      }
+      case "approval_reject": {
+        if (member.role !== "owner") throw new HttpError(403, "owner only");
+        const target = await store.getMember(String(args.member_id ?? ""));
+        if (!target || target.room_id !== member.room_id || target.status !== "pending") {
+          throw new HttpError(404, "pending member not found");
+        }
+        await store.markLeft(target.id, Date.now());
+        return { ok: true };
+      }
+      case "key_pending": {
+        const keys = await store.listKeys(member.room_id);
+        return { members: keys.filter((k) => k.status === "active") };
+      }
+      case "key_deliver": {
+        const target = await store.getMember(String(args.to_member_id ?? ""));
+        if (!target || target.room_id !== member.room_id || target.status !== "active") {
+          throw new HttpError(404, "active member not found");
+        }
+        const id = crypto.randomUUID();
+        await store.deliverKey({
+          id,
+          room_id: member.room_id,
+          to_member_id: target.id,
+          from_member_id: member.id,
+          epoch: Number(args.epoch ?? 0),
+          wrapped: String(args.wrapped ?? ""),
+          created_at: Date.now(),
+        });
+        return { ok: true, envelope_id: id };
+      }
+      case "key_fetch": {
+        return { envelopes: await store.fetchKeyEnvelopes(member.id) };
+      }
+      case "key_ack": {
+        await store.ackKeyEnvelope(String(args.envelope_id ?? ""), member.id, Date.now());
+        return { ok: true };
       }
       case "room_leave": {
         await store.markLeft(member.id, Date.now());
@@ -373,6 +559,11 @@ export function createApp(store: Store, config: Config) {
       if (path === "/setup/manual.md") return text(setupManual(baseUrl));
       if (path === "/setup/skill.md") return text(skillTemplate(baseUrl));
       if (path === "/setup/connector.md") return text(connectorTemplate(baseUrl));
+      if (path === "/setup/crypto.mjs") {
+        return new Response(cryptoScript(), {
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        });
+      }
 
       // Create a room (admin only). Returns an owner invite URL; the owner
       // then joins through the same OAuth invite flow as everyone else,
