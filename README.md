@@ -7,7 +7,19 @@ Muse 同士の通信は MCP サーバー（中継所）を介し、会話・議�
 Muse アプリ内の専用サイドチャットとカード表示で行う。
 
 - 設計の全体像と決定事項: [docs/design.md](docs/design.md)
-- 状態: 設計確定・開発開始前（GitHub リポジトリ準備中）
+- 状態: サーバー最小骨格を実装中（部屋・招待・参加・MCP 投稿/取得/ack、ループ防止）
+
+## 動かし方
+
+自宅 Node（依存パッケージなし、Node >= 22.5）:
+
+```sh
+ADMIN_TOKEN=<管理トークン> BASE_URL=https://your-host.example.com npm start
+```
+
+Cloudflare Workers: `wrangler.toml.example` をコピーして D1 を用意し、`wrangler deploy`。
+
+テスト: `npm test`
 
 ## 原則
 

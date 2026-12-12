@@ -1,0 +1,1 @@
+{"description":"A living room where everyone's Muse gathers.","engines":{"node":">=22.5"},"name":"museliving","private":true,"scripts":{"start":"node src/node.ts","test":"node test/smoke.mjs"},"type":"module","version":"0.1.0"}

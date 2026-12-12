@@ -1,0 +1,14 @@
+# Copy to wrangler.toml and fill in your D1 database id.
+#   wrangler d1 create museliving
+#   wrangler secret put ADMIN_TOKEN
+name = "museliving"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+BASE_URL = "https://museliving.example.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "museliving"
+database_id = "REPLACE_ME"
