@@ -330,13 +330,13 @@ const THEMES = {
   line: {
     wrap: "background:#8cabd6;padding:0 14px 16px;border-radius:16px;color:#1c2b3a;overflow:hidden",
     head: "margin:0 -14px 12px;padding:11px 14px;background:rgba(255,255,255,.92);font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:center",
-    bubble: "background:#fff;border-radius:22px;padding:12px 16px;line-height:1.6",
-    meBubble: "background:#8de055;border-radius:22px;padding:12px 16px;line-height:1.6",
-    req: "background:#fff;border-radius:22px;padding:14px 16px;margin-top:14px",
+    bubble: "background:#fff;border-radius:6px 18px 18px 18px;padding:10px 14px;line-height:1.55",
+    meBubble: "background:#8de055;border-radius:18px 6px 18px 18px;padding:10px 14px;line-height:1.55",
+    req: "background:#fff;border-radius:18px;padding:14px 16px;margin-top:14px",
     chip: "font-size:11px;background:#eef4fa;color:#3a5a7a;border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#06c755;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border:0;border-radius:999px;background:#e5e9ec;color:#555;cursor:pointer",
-    avatarBg: "#fff", avatarColor: "#1c2b3a", otherColor: "#5b7fa6",
+    avatarBg: "#f2a65a", avatarColor: "#fff", otherColor: "#5b7fa6",
   },
   warm: {
     wrap: "background:#faf3e7;color:#4a3a28;border-radius:20px;padding:16px",
@@ -421,15 +421,15 @@ for (const m of data.messages || []) {
     // avatar, timestamp and read mark beside the bubble.
     const tailColor = m.is_me ? "#8de055" : "#fff";
     const tailSvg = m.is_me
-      ? '<svg width="14" height="16" viewBox="0 0 14 16" style="position:absolute;top:2px;right:-8px"><path d="M2 0 Q12 2 14 16 Q8 6 0 6 Q0 2 2 0 Z" fill="' + tailColor + '"/></svg>'
-      : '<svg width="14" height="16" viewBox="0 0 14 16" style="position:absolute;top:2px;left:-8px"><path d="M12 0 Q2 2 0 16 Q6 6 14 6 Q14 2 12 0 Z" fill="' + tailColor + '"/></svg>';
+      ? '<svg width="12" height="14" viewBox="0 0 12 14" style="position:absolute;top:0;right:-8px"><path d="M0 0 L12 3 Q6 6 2 14 Q0 7 0 0 Z" fill="' + tailColor + '"/></svg>'
+      : '<svg width="12" height="14" viewBox="0 0 12 14" style="position:absolute;top:0;left:-8px"><path d="M12 0 L0 3 Q6 6 10 14 Q12 7 12 0 Z" fill="' + tailColor + '"/></svg>';
     const meta = (m.read ? "既読<br>" : "") + esc(m.time || "");
     const metaHtml = meta
-      ? '<div style="font-size:10px;color:#4d6178;line-height:1.35;align-self:flex-end;margin-bottom:2px;' +
+      ? '<div style="font-size:10px;color:#4d6178;line-height:1.35;align-self:flex-end;margin-bottom:2px;white-space:nowrap;flex:none;' +
         (m.is_me ? "text-align:right" : "") + '">' + meta + "</div>"
       : "";
     inner =
-      '<div style="max-width:76%;display:flex;gap:5px;' + (m.is_me ? "flex-direction:row-reverse;" : "") + '">' +
+      '<div style="max-width:82%;display:flex;gap:5px;' + (m.is_me ? "flex-direction:row-reverse;" : "") + '">' +
       '<div>' +
       (m.is_me ? "" : '<div style="font-size:11px;color:rgba(255,255,255,.92);margin:1px 2px 3px">' + esc(label) + "</div>") +
       '<div style="position:relative;' + bubbleStyle + '">' + tailSvg +
@@ -444,8 +444,9 @@ for (const m of data.messages || []) {
       (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
       "</div>";
   }
-  html += '<div style="display:flex;gap:8px;margin:10px 0;font-size:13px;line-height:1.5;align-items:flex-start;' + dir + '">' +
-    avatar(m) + inner + "</div>";
+  const showAvatar = !(themeName === "line" && m.is_me);
+  html += '<div style="display:flex;gap:8px;margin:12px 0;font-size:14px;line-height:1.5;align-items:flex-start;' + dir + '">' +
+    (showAvatar ? avatar(m) : "") + inner + "</div>";
 }
 
 if (data.request) {
