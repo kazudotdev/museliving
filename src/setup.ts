@@ -336,7 +336,7 @@ const THEMES = {
     chip: "font-size:11px;background:#eef4fa;color:#3a5a7a;border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#06c755;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border:0;border-radius:999px;background:#e5e9ec;color:#555;cursor:pointer",
-    avatarBg: "#fff", otherColor: "#5b7fa6",
+    avatarBg: "#fff", avatarColor: "#1c2b3a", otherColor: "#5b7fa6",
   },
   warm: {
     wrap: "background:#faf3e7;color:#4a3a28;border-radius:20px;padding:16px",
@@ -347,7 +347,7 @@ const THEMES = {
     chip: "font-size:11px;background:#fdeeda;color:#9a5b1e;border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#e8a04c;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border-radius:999px;background:transparent;border:1.5px solid #d8c9b4;cursor:pointer",
-    avatarBg: "#c97b4a", otherColor: "#5b7fa6",
+    avatarBg: "#c97b4a", avatarColor: "#fff", otherColor: "#5b7fa6",
   },
   mono: {
     wrap: "background:#fff;color:#111;border:1px solid #ddd;padding:14px",
@@ -358,7 +358,7 @@ const THEMES = {
     chip: "font-size:11px;border:1px solid #ccc;padding:2px 8px",
     approve: "flex:1;padding:8px;border:1.5px solid #111;background:#111;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:8px;border:1.5px solid #111;background:transparent;cursor:pointer",
-    avatarBg: "#111", otherColor: "#666",
+    avatarBg: "#111", avatarColor: "#fff", otherColor: "#666",
   },
   board: {
     wrap: "background:#f2f2f4;color:#1c1c1e;padding:12px;border-radius:14px",
@@ -369,7 +369,7 @@ const THEMES = {
     chip: "font-size:11px;border:1px solid #ddd;border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:9px;background:#2e6be6;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border-radius:9px;background:transparent;border:1.5px solid #ddd;cursor:pointer",
-    avatarBg: "#2e6be6", otherColor: "#2e4a7a",
+    avatarBg: "#2e6be6", avatarColor: "#fff", otherColor: "#2e4a7a",
   },
   dark: {
     wrap: "background:linear-gradient(160deg,#1a1d29,#232838);color:#e8eaf2;border-radius:18px;padding:16px",
@@ -380,7 +380,7 @@ const THEMES = {
     chip: "font-size:11px;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#ffb454;color:#1a1d29;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border-radius:999px;background:transparent;color:#e8eaf2;border:1.5px solid rgba(255,255,255,.35);cursor:pointer",
-    avatarBg: "#ffb454", otherColor: "#8ab4ff",
+    avatarBg: "#ffb454", avatarColor: "#fff", otherColor: "#8ab4ff",
   },
 };
 
@@ -397,7 +397,7 @@ function avatar(m) {
   const shape = m.sender_kind === "muse" ? "border-radius:8px" : "border-radius:50%";
   const style = m.is_other_muse
     ? "background:#fff;border:2px dashed " + theme.otherColor + ";color:" + theme.otherColor
-    : "background:" + theme.avatarBg + ";color:#fff";
+    : "background:" + theme.avatarBg + ";color:" + (theme.avatarColor || "#fff");
   return '<div style="width:30px;height:30px;flex:none;display:grid;place-items:center;' +
     'font-size:12px;font-weight:700;' + shape + ';' + style + '">' + initial + "</div>";
 }
@@ -409,13 +409,32 @@ html += '<div style="' + theme.head + '"><span>' + esc(data.room_name) + "</span
 for (const m of data.messages || []) {
   const dir = m.is_me ? "flex-direction:row-reverse;" : "";
   const label = m.sender_name + (m.is_other_muse ? "（相手）" : "");
+  const bubbleStyle = m.is_me ? theme.meBubble : theme.bubble;
+  let inner;
+  if (themeName === "line") {
+    // LINE-style: name above the bubble, bubble with a tail toward the avatar.
+    const tailColor = m.is_me ? "#a8e063" : "#fff";
+    const tailSide = m.is_me ? "right:-4px" : "left:-4px";
+    inner =
+      '<div style="max-width:78%">' +
+      '<div style="font-size:11px;opacity:.75;margin:0 2px 2px;' +
+      (m.is_me ? "text-align:right" : "") + '">' + esc(label) + "</div>" +
+      '<div style="position:relative;' + bubbleStyle + ';max-width:100%">' +
+      '<div style="position:absolute;top:10px;' + tailSide + ';width:10px;height:10px;' +
+      "background:" + tailColor + ';transform:rotate(45deg);border-radius:2px"></div>' +
+      esc(m.text) +
+      (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
+      "</div></div>";
+  } else {
+    inner =
+      '<div style="' + bubbleStyle + '">' +
+      '<div style="font-size:11px;opacity:.65;margin-bottom:2px">' + esc(label) + "</div>" +
+      esc(m.text) +
+      (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
+      "</div>";
+  }
   html += '<div style="display:flex;gap:8px;margin:10px 0;font-size:13px;line-height:1.5;align-items:flex-start;' + dir + '">' +
-    avatar(m) +
-    '<div style="' + (m.is_me ? theme.meBubble : theme.bubble) + '">' +
-    '<div style="font-size:11px;opacity:.65;margin-bottom:2px">' + esc(label) + "</div>" +
-    esc(m.text) +
-    (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
-    "</div></div>";
+    avatar(m) + inner + "</div>";
 }
 
 if (data.request) {
