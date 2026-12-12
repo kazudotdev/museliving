@@ -1,6 +1,8 @@
-// Smoke test: room creation -> invite -> join -> MCP post/fetch/ack,
-// plus loop-prevention hop limit. Run: npm test
+// Smoke test: room creation -> owner invite -> OAuth join (PKCE) ->
+// MCP invite -> second member OAuth join -> post/fetch/ack -> refresh ->
+// hop limit -> leave. Run: npm test
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +37,7 @@ async function api(path, { token, method = "POST", body } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { status: r.status, data: await r.json().catch(() => null) };
+  return { status: r.status, data: await r.json().catch(() => null), headers: r.headers };
 }
 
 async function mcp(token, method, params) {
@@ -43,71 +45,186 @@ async function mcp(token, method, params) {
   return data;
 }
 
-try {
-  await waitHealth();
-
-  // Room creation requires the admin token.
-  assert.equal((await api("/rooms", { body: {} })).status, 401);
-  const room = await api("/rooms", {
-    token: "test-admin",
-    body: { name: "サンプル家", owner_name: "Taro", owner_muse_name: "mag" },
+// Simulate what Muse's OAuth connector flow does: DCR, authorize page
+// (human enters invite code + names), token exchange with PKCE.
+async function oauthJoin(inviteCode, displayName, museName) {
+  const reg = await api("/oauth/register", {
+    body: { redirect_uris: ["https://example.com/callback"], client_name: "test" },
   });
-  assert.equal(room.status, 201);
-  const taroToken = room.data.token;
+  assert.equal(reg.status, 201);
+  const clientId = reg.data.client_id;
 
-  // Invite + join.
-  const invite = await api("/invites", { token: taroToken, body: {} });
-  assert.equal(invite.status, 201);
-  const page = await fetch(invite.data.invite_url);
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const authUrl =
+    `${base}/oauth/authorize?response_type=code&client_id=${clientId}` +
+    `&redirect_uri=${encodeURIComponent("https://example.com/callback")}` +
+    `&code_challenge=${challenge}&code_challenge_method=S256&state=xyz&scope=room&resource=${encodeURIComponent(base + "/mcp")}`;
+  const page = await fetch(authUrl);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /招待コード/);
 
-  const joined = await api("/join", {
-    body: { invite_code: invite.data.invite_code, display_name: "Hanako", muse_name: "HanakoのMuse" },
+  const form = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: "https://example.com/callback",
+    code_challenge: challenge,
+    state: "xyz",
+    invite_code: inviteCode,
+    display_name: displayName,
+    muse_name: museName,
   });
-  assert.equal(joined.status, 201);
-  const hanakoToken = joined.data.token;
+  const approved = await fetch(`${base}/oauth/authorize`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form,
+    redirect: "manual",
+  });
+  assert.equal(approved.status, 302);
+  const back = new URL(approved.headers.get("location"));
+  assert.equal(back.searchParams.get("state"), "xyz");
+  const code = back.searchParams.get("code");
+  assert.ok(code);
+
+  const tokenRes = await fetch(`${base}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      client_id: clientId,
+      redirect_uri: "https://example.com/callback",
+    }),
+  });
+  assert.equal(tokenRes.status, 200);
+  return tokenRes.json();
+}
+
+function inviteCodeFromUrl(url) {
+  return url.split("/invite/")[1];
+}
+
+try {
+  await waitHealth();
+
+  // Discovery metadata.
+  const meta = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(meta.registration_endpoint, `${base}/oauth/register`);
+  const prm = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
+  assert.equal(prm.resource, `${base}/mcp`);
+
+  // Setup package is served.
+  const manual = await (await fetch(`${base}/setup/manual.md`)).text();
+  assert.match(manual, /セットアップマニュアル/);
+
+  // Unauthenticated MCP gets a resource_metadata challenge.
+  const unauth = await api("/mcp", { body: { jsonrpc: "2.0", id: 1, method: "ping" } });
+  assert.equal(unauth.status, 401);
+  assert.match(unauth.headers.get("www-authenticate"), /resource_metadata/);
+
+  // Room creation requires the admin token and returns an owner invite.
+  assert.equal((await api("/rooms", { body: { name: "x" } })).status, 401);
+  const room = await api("/rooms", { token: "test-admin", body: { name: "サンプル家" } });
+  assert.equal(room.status, 201);
+  assert.ok(room.data.owner_invite_url);
+
+  // Invite page shows inviter/room/expiry and the bootstrap prompt.
+  const page = await fetch(room.data.owner_invite_url);
+  assert.equal(page.status, 200);
+  const pageText = await page.text();
+  assert.match(pageText, /サンプル家/);
+  assert.match(pageText, /setup\/manual\.md/);
+
+  // Owner joins via OAuth.
+  const owner = await oauthJoin(inviteCodeFromUrl(room.data.owner_invite_url), "Taro", "mag");
+  const taroToken = owner.access_token;
 
   // Invite codes are single-use.
-  const reuse = await api("/join", {
-    body: { invite_code: invite.data.invite_code, display_name: "x", muse_name: "y" },
+  await assert.rejects(async () => {
+    const reg = await api("/oauth/register", {
+      body: { redirect_uris: ["https://example.com/callback"] },
+    });
+    const form = new URLSearchParams({
+      client_id: reg.data.client_id,
+      redirect_uri: "https://example.com/callback",
+      code_challenge: "x",
+      invite_code: inviteCodeFromUrl(room.data.owner_invite_url),
+      display_name: "x",
+      muse_name: "y",
+    });
+    const r = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form,
+      redirect: "manual",
+    });
+    assert.equal(r.status, 302); // must not succeed
   });
-  assert.equal(reuse.status, 403);
 
-  // MCP: tools/list, post as human, fetch from the other side, ack.
+  // Owner invites the second member through MCP (no curl, no token handling).
   const tools = await mcp(taroToken, "tools/list");
-  assert.deepEqual(
-    tools.result.tools.map((t) => t.name).sort(),
-    ["room_ack", "room_fetch", "room_members", "room_post"],
-  );
+  assert.ok(tools.result.tools.map((t) => t.name).includes("room_invite"));
+  const invite = await mcp(taroToken, "tools/call", { name: "room_invite", arguments: {} });
+  const inviteUrl = invite.result.structuredContent.invite_url;
+  const invitePageText = await (await fetch(inviteUrl)).text();
+  assert.match(invitePageText, /招待者: <strong>Taro<\/strong>/);
 
+  const hanako = await oauthJoin(inviteCodeFromUrl(inviteUrl), "Hanako", "HanakoのMuse");
+  const hanakoToken = hanako.access_token;
+
+  // Join notifications were posted by the server.
+  const fetched0 = await mcp(taroToken, "tools/call", {
+    name: "room_fetch",
+    arguments: { after_seq: 0 },
+  });
+  const systems = fetched0.result.structuredContent.messages.filter(
+    (m) => m.envelope.system === "member_joined",
+  );
+  assert.equal(systems.length, 2);
+
+  // Post as human, fetch from the other side, ack, members.
   const posted = await mcp(taroToken, "tools/call", {
     name: "room_post",
     arguments: { body: "ciphertext-1", kind: "chat", sender_kind: "human" },
   });
-  assert.equal(posted.result.structuredContent.seq, 1);
-
+  const seq = posted.result.structuredContent.seq;
   const fetched = await mcp(hanakoToken, "tools/call", {
     name: "room_fetch",
-    arguments: { after_seq: 0 },
+    arguments: { after_seq: seq - 1 },
   });
-  assert.equal(fetched.result.structuredContent.messages.length, 1);
   assert.equal(fetched.result.structuredContent.messages[0].body, "ciphertext-1");
-
   const acked = await mcp(hanakoToken, "tools/call", {
     name: "room_ack",
-    arguments: { up_to_seq: 1 },
+    arguments: { up_to_seq: seq },
   });
   assert.equal(acked.result.structuredContent.ok, true);
-
   const members = await mcp(hanakoToken, "tools/call", { name: "room_members", arguments: {} });
   assert.equal(members.result.structuredContent.members.length, 2);
+  assert.equal(
+    members.result.structuredContent.members.find((m) => m.display_name === "Taro").role,
+    "owner",
+  );
+
+  // Refresh rotation: old refresh token dies, new access token works.
+  const refreshed = await fetch(`${base}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: hanako.refresh_token }),
+  });
+  assert.equal(refreshed.status, 200);
+  const hanako2 = await refreshed.json();
+  const reuse = await fetch(`${base}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: hanako.refresh_token }),
+  });
+  assert.equal(reuse.status, 400);
 
   // Loop prevention: Muse-to-Muse causal chains are capped server-side.
   let parentId = posted.result.structuredContent.id;
   let lastError = null;
   for (let i = 0; i < 12; i++) {
-    const token = i % 2 === 0 ? hanakoToken : taroToken;
+    const token = i % 2 === 0 ? hanako2.access_token : taroToken;
     const r = await mcp(token, "tools/call", {
       name: "room_post",
       arguments: { body: `cipher-${i}`, sender_kind: "muse", parent_id: parentId },
@@ -120,6 +237,15 @@ try {
   }
   assert.ok(lastError, "hop limit should eventually reject");
   assert.match(lastError.message, /causal chain/);
+
+  // Leave revokes access.
+  const left = await mcp(hanako2.access_token, "tools/call", { name: "room_leave", arguments: {} });
+  assert.equal(left.result.structuredContent.ok, true);
+  const afterLeave = await api("/mcp", {
+    token: hanako2.access_token,
+    body: { jsonrpc: "2.0", id: 1, method: "ping" },
+  });
+  assert.equal(afterLeave.status, 401);
 
   console.log("smoke test: all passed");
 } finally {

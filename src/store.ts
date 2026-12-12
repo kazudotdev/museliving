@@ -21,7 +21,7 @@ export interface Member {
   room_id: string;
   display_name: string; // human name, e.g. "Taro"
   muse_name: string; // their Muse's name, e.g. "mag"
-  token_hash: string;
+  role: "owner" | "member";
   joined_at: number;
   left_at: number | null;
 }
@@ -30,6 +30,7 @@ export interface Invite {
   code_hash: string;
   room_id: string;
   invited_by: string;
+  role: "owner" | "member";
   expires_at: number;
   used_at: number | null;
   used_by: string | null;
@@ -64,7 +65,7 @@ CREATE TABLE IF NOT EXISTS members (
   room_id TEXT NOT NULL REFERENCES rooms(id),
   display_name TEXT NOT NULL,
   muse_name TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL DEFAULT 'member',
   joined_at INTEGER NOT NULL,
   left_at INTEGER
 );
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS invites (
   code_hash TEXT PRIMARY KEY,
   room_id TEXT NOT NULL REFERENCES rooms(id),
   invited_by TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
   expires_at INTEGER NOT NULL,
   used_at INTEGER,
   used_by TEXT
@@ -97,6 +99,34 @@ CREATE TABLE IF NOT EXISTS acks (
   member_id TEXT NOT NULL,
   acked_at INTEGER NOT NULL,
   PRIMARY KEY (message_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  client_name TEXT NOT NULL DEFAULT '',
+  redirect_uris TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  invite_code_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  muse_name TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS access_tokens (
+  token_hash TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  token_hash TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS cursors (
   member_id TEXT PRIMARY KEY,
@@ -132,8 +162,8 @@ export class Store {
 
   async addMember(m: Member): Promise<void> {
     await this.db.run(
-      "INSERT INTO members (id, room_id, display_name, muse_name, token_hash, joined_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [m.id, m.room_id, m.display_name, m.muse_name, m.token_hash, m.joined_at, m.left_at],
+      "INSERT INTO members (id, room_id, display_name, muse_name, role, joined_at, left_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [m.id, m.room_id, m.display_name, m.muse_name, m.role, m.joined_at, m.left_at],
     );
     await this.db.run("INSERT INTO cursors (member_id, room_id, last_seq) VALUES (?, ?, 0)", [
       m.id,
@@ -141,11 +171,93 @@ export class Store {
     ]);
   }
 
-  async memberByTokenHash(hash: string): Promise<Member | null> {
+  async memberByAccessTokenHash(hash: string, now: number): Promise<Member | null> {
     return this.db.get<Member>(
-      "SELECT * FROM members WHERE token_hash = ? AND left_at IS NULL",
+      `SELECT mem.* FROM access_tokens t JOIN members mem ON mem.id = t.member_id
+       WHERE t.token_hash = ? AND t.expires_at > ? AND mem.left_at IS NULL`,
+      [hash, now],
+    );
+  }
+
+  async getMember(id: string): Promise<Member | null> {
+    return this.db.get<Member>("SELECT * FROM members WHERE id = ?", [id]);
+  }
+
+  async markLeft(memberId: string, now: number): Promise<void> {
+    await this.db.run("UPDATE members SET left_at = ? WHERE id = ?", [now, memberId]);
+    await this.db.run("DELETE FROM access_tokens WHERE member_id = ?", [memberId]);
+    await this.db.run(
+      "UPDATE refresh_tokens SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL",
+      [now, memberId],
+    );
+  }
+
+  // ---- OAuth ----
+
+  async createClient(clientId: string, name: string, redirectUris: string[], now: number) {
+    await this.db.run(
+      "INSERT INTO oauth_clients (client_id, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?)",
+      [clientId, name, JSON.stringify(redirectUris), now],
+    );
+  }
+
+  async getClient(clientId: string) {
+    return this.db.get<{ client_id: string; client_name: string; redirect_uris: string }>(
+      "SELECT * FROM oauth_clients WHERE client_id = ?",
+      [clientId],
+    );
+  }
+
+  async createAuthCode(row: {
+    code_hash: string; client_id: string; redirect_uri: string;
+    code_challenge: string; invite_code_hash: string;
+    display_name: string; muse_name: string; expires_at: number;
+  }) {
+    await this.db.run(
+      `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge,
+         invite_code_hash, display_name, muse_name, expires_at, used_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      [row.code_hash, row.client_id, row.redirect_uri, row.code_challenge,
+       row.invite_code_hash, row.display_name, row.muse_name, row.expires_at],
+    );
+  }
+
+  async getAuthCode(codeHash: string) {
+    return this.db.get<{
+      code_hash: string; client_id: string; redirect_uri: string;
+      code_challenge: string; invite_code_hash: string;
+      display_name: string; muse_name: string; expires_at: number;
+      used_at: number | null;
+    }>("SELECT * FROM oauth_codes WHERE code_hash = ?", [codeHash]);
+  }
+
+  async useAuthCode(codeHash: string, now: number) {
+    await this.db.run("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ?", [now, codeHash]);
+  }
+
+  async createAccessToken(hash: string, memberId: string, expiresAt: number) {
+    await this.db.run(
+      "INSERT INTO access_tokens (token_hash, member_id, expires_at) VALUES (?, ?, ?)",
+      [hash, memberId, expiresAt],
+    );
+  }
+
+  async createRefreshToken(hash: string, memberId: string, expiresAt: number) {
+    await this.db.run(
+      "INSERT INTO refresh_tokens (token_hash, member_id, expires_at, revoked_at) VALUES (?, ?, ?, NULL)",
+      [hash, memberId, expiresAt],
+    );
+  }
+
+  async getRefreshToken(hash: string) {
+    return this.db.get<{ token_hash: string; member_id: string; expires_at: number; revoked_at: number | null }>(
+      "SELECT * FROM refresh_tokens WHERE token_hash = ?",
       [hash],
     );
+  }
+
+  async revokeRefreshToken(hash: string, now: number) {
+    await this.db.run("UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ?", [now, hash]);
   }
 
   async listMembers(roomId: string): Promise<Member[]> {
@@ -157,8 +269,8 @@ export class Store {
 
   async createInvite(inv: Invite): Promise<void> {
     await this.db.run(
-      "INSERT INTO invites (code_hash, room_id, invited_by, expires_at, used_at, used_by) VALUES (?, ?, ?, ?, NULL, NULL)",
-      [inv.code_hash, inv.room_id, inv.invited_by, inv.expires_at],
+      "INSERT INTO invites (code_hash, room_id, invited_by, role, expires_at, used_at, used_by) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+      [inv.code_hash, inv.room_id, inv.invited_by, inv.role, inv.expires_at],
     );
   }
 
