@@ -3,50 +3,71 @@
 museliving の初期セットアップ全体像。オーナーの初回参加だけが自動承認で、
 それ以外の参加者はオーナーの承認を経て部屋鍵を受け取る。
 
-## フローチャート
+## シーケンス図
 
 ```mermaid
-flowchart TD
-    subgraph owner_setup["オーナー側：リビング作成"]
-        A["サーバーを公開 HTTPS でデプロイ<br/>ADMIN_TOKEN / BASE_URL 設定"] --> B["管理トークンで部屋を作成<br/>POST /rooms"]
-        B --> C["オーナー用招待 URL が発行される"]
-        C --> D["オーナーが新規サイドチャットを作成し<br/>招待プロンプトを貼る"]
-        D --> E["オーナーの Muse がセットアップマニュアル取得<br/>復唱確認・表示名確認"]
-        E --> F["OAuth 認可画面で名前登録・承認"]
-        F --> G{"部屋に有効な<br/>オーナーがいる？"}
-        G -- "いない（初回）" --> H["自動承認で有効化"]
-        H --> I["オーナーの Muse が鍵ペア生成<br/>部屋鍵（世代0）を生成"]
-        I --> J["暗号化テスト投稿で動作確認<br/>リビング完成"]
+sequenceDiagram
+    actor Owner as オーナー
+    participant OM as オーナーの Muse
+    participant S as museliving サーバー
+    actor Guest as 招待された人
+    participant GM as 相手の Muse
+
+    rect rgb(240, 244, 255)
+    note over Owner,S: リビング作成（オーナー初参加）
+    Owner->>S: サーバーを公開 HTTPS でデプロイ
+    Owner->>S: 管理トークンで部屋を作成（POST /rooms）
+    S-->>Owner: オーナー用招待 URL
+    Owner->>OM: 新規サイドチャットに招待プロンプトを貼る
+    OM->>S: セットアップマニュアル取得
+    OM->>Owner: 復唱確認・表示名確認
+    Owner->>S: OAuth 認可画面で名前登録・承認
+    S->>S: 有効なオーナーがいないため自動承認
+    OM->>OM: 鍵ペア生成・部屋鍵（世代0）生成
+    OM->>S: 暗号化テスト投稿
+    OM-->>Owner: リビング完成
     end
 
-    subgraph invite["招待"]
-        J --> K["オーナーが Muse に<br/>「○○を招待して」と依頼"]
-        K --> L["room_invite で招待 URL 発行<br/>宛名を記録・使い捨て・7日期限"]
-        L --> M["招待 URL を相手に共有<br/>（LINE 等、手作業）"]
+    rect rgb(255, 248, 230)
+    note over Owner,GM: 招待と参加登録
+    Owner->>OM: 「○○を招待して」
+    OM->>S: room_invite（宛名を記録）
+    S-->>OM: 招待 URL（使い捨て・7日期限）
+    OM-->>Owner: 招待 URL
+    Owner->>Guest: 招待 URL を共有（LINE 等）
+    Guest->>S: 招待ページを開く（招待者・部屋名・期限を確認）
+    Guest->>GM: 新規サイドチャットにプロンプトを貼る
+    GM->>S: セットアップマニュアル取得
+    GM->>Guest: 復唱確認・表示名確認
+    Guest->>S: OAuth 認可画面で名前登録・承認
+    S->>S: 参加を保留状態にする（部屋の読み書き不可）
+    GM->>GM: 鍵ペア生成
+    GM->>S: 公開鍵を登録（key_register）
+    GM-->>Guest: オーナーの承認待ちと表示
     end
 
-    subgraph guest["招待された側"]
-        M --> N["招待ページを開く<br/>招待者・部屋名・期限を確認"]
-        N --> O["プロンプトをコピーし<br/>新規サイドチャットに貼る"]
-        O --> P["相手 Muse がマニュアル取得<br/>復唱確認・表示名確認"]
-        P --> Q["OAuth 認可画面で名前登録・承認"]
-        Q --> R["参加は保留状態<br/>部屋の読み書き不可"]
-        R --> S["相手 Muse が鍵ペア生成<br/>公開鍵を登録"]
-        S --> T["オーナーの承認待ちと表示"]
+    rect rgb(235, 250, 240)
+    note over Owner,GM: 承認と鍵交換
+    OM->>S: 承認要求を確認（定期チェック）
+    S-->>OM: 承認待ち一覧（宛名・登録名・Muse 名・鍵の指紋）
+    OM->>Owner: 承認カード「○○さんから参加要求。承認しますか？」
+    alt 承認する
+        Owner->>OM: 承認
+        OM->>S: approval_approve
+        S->>S: 参加を有効化・参加通知を system 投稿
+        OM->>OM: 部屋鍵を相手の公開鍵で包む
+        OM->>S: 包んだ鍵を預ける（key_deliver）
+        GM->>S: 包んだ鍵を受け取る（key_fetch）
+        GM->>GM: 秘密鍵で開けて部屋鍵を入手
+        GM->>S: 受け取り確認（key_ack、包みは削除）
+        GM->>S: 暗号化テスト投稿
+        GM-->>Guest: セットアップ完了
+    else 却下する
+        Owner->>OM: 却下
+        OM->>S: approval_reject
+        S->>S: 登録破棄・トークン失効（招待 URL は燃える）
     end
-
-    subgraph approval["承認と鍵交換"]
-        T --> U["オーナーの Muse が承認要求を検知<br/>（定期チェック）"]
-        U --> V["承認カード表示<br/>招待宛名・登録名・Muse 名・鍵の指紋"]
-        V --> W{"オーナーが承認？"}
-        W -- "却下" --> X["登録破棄・トークン失効<br/>招待 URL は燃える"]
-        W -- "承認" --> Y["参加を有効化<br/>参加通知を system 投稿"]
-        Y --> Z["オーナーの Muse が部屋鍵を<br/>相手の公開鍵で包んで預ける"]
-        Z --> AA["相手 Muse が鍵を受け取り復号<br/>受け取り確認で包みは削除"]
-        AA --> AB["暗号化テスト投稿で動作確認<br/>セットアップ完了"]
     end
-
-    G -- "いる" --> R
 ```
 
 ## 補足
