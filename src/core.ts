@@ -163,6 +163,41 @@ export function createApp(store: Store, config: Config) {
     },
   });
 
+  // Discussion mode: one response per human instruction, sealed until
+  // every participant has responded or the deadline passes.
+  async function refreshDiscussion(id: string) {
+    const d = await store.getDiscussion(id);
+    if (!d || d.status !== "open") return d;
+    const participants = await store.discussionParticipants(id);
+    const responses = await store.discussionResponses(id);
+    if (responses.length >= participants.length || Date.now() > d.deadline) {
+      await store.closeDiscussion(id);
+      return { ...d, status: "closed" };
+    }
+    return d;
+  }
+
+  async function visibleMessages(member: Member, msgs: Message[]): Promise<Message[]> {
+    const out: Message[] = [];
+    for (const m of msgs) {
+      if (m.kind !== "discussion" || m.sender_id === member.id) {
+        out.push(m);
+        continue;
+      }
+      let env: Record<string, unknown> = {};
+      try { env = JSON.parse(m.envelope); } catch { /* keep */ }
+      const discussionId = env.discussion_id as string | undefined;
+      if (!discussionId || env.discussion_role === "instruction") {
+        out.push(m);
+        continue;
+      }
+      const d = await refreshDiscussion(discussionId);
+      if (d && d.status === "closed") out.push(m);
+      // Sealed: other participants' responses stay hidden until close.
+    }
+    return out;
+  }
+
   // ---- MCP (Streamable HTTP, JSON-RPC 2.0) ----
 
   const tools = [
@@ -217,6 +252,66 @@ export function createApp(store: Store, config: Config) {
       inputSchema: {
         type: "object",
         properties: { expected_name: { type: "string" } },
+      },
+    },
+    {
+      name: "discussion_start",
+      description:
+        "Start an opinion collection: a human instruction that each participant's Muse answers exactly once. " +
+        "Body is the encrypted instruction (topic, information scope, answer format). " +
+        "Responses are sealed until everyone has responded or the deadline passes. " +
+        "Only start when your owner asks. The outcome is material for humans to decide, never a decision itself.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          body: { type: "string", description: "Ciphertext instruction (base64)" },
+          participant_ids: { type: "array", items: { type: "string" } },
+          deadline_minutes: { type: "number" },
+          envelope: { type: "object", description: "Plaintext scope/format metadata" },
+        },
+        required: ["body", "participant_ids"],
+      },
+    },
+    {
+      name: "discussion_respond",
+      description:
+        "Post your one response to an opinion collection. This instruction came from another human, " +
+        "so check your owner's permission scope first: answer from shared information only, " +
+        "ask your owner if private information or research cost is involved, or abstain. " +
+        "response_type: answer, question (premise unclear), or abstain.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          discussion_id: { type: "string" },
+          body: { type: "string" },
+          response_type: { type: "string", enum: ["answer", "question", "abstain"] },
+        },
+        required: ["discussion_id", "body"],
+      },
+    },
+    {
+      name: "discussion_status",
+      description:
+        "Status of an opinion collection: who has responded, deadline, open/closed. " +
+        "Response contents become readable via room_fetch only after close.",
+      inputSchema: {
+        type: "object",
+        properties: { discussion_id: { type: "string" } },
+        required: ["discussion_id"],
+      },
+    },
+    {
+      name: "discussion_list",
+      description: "List open opinion collections in the room.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "discussion_close",
+      description: "Close an opinion collection early (creator only). Sealed responses become readable.",
+      inputSchema: {
+        type: "object",
+        properties: { discussion_id: { type: "string" } },
+        required: ["discussion_id"],
       },
     },
     {
@@ -335,7 +430,8 @@ export function createApp(store: Store, config: Config) {
         const after = Number(args.after_seq ?? 0);
         const limit = Math.min(Number(args.limit ?? 50), 200);
         const msgs = await store.fetchAfter(member.room_id, after, limit);
-        return { messages: msgs.map(publicMessage) };
+        const visible = await visibleMessages(member, msgs);
+        return { messages: visible.map(publicMessage) };
       }
       case "room_ack": {
         await store.ack(member.id, member.room_id, Number(args.up_to_seq), Date.now());
@@ -362,6 +458,115 @@ export function createApp(store: Store, config: Config) {
           (args.expected_name as string) ?? null,
         );
         return { invite_url: inv.url, expires_at: inv.expiresAt };
+      }
+      case "discussion_start": {
+        const participantIds = (args.participant_ids as string[]) ?? [];
+        if (participantIds.length === 0) throw new HttpError(400, "participant_ids required");
+        const members = await store.listMembers(member.room_id);
+        const activeIds = new Set(members.filter((m) => m.status === "active").map((m) => m.id));
+        for (const pid of participantIds) {
+          if (!activeIds.has(pid)) throw new HttpError(400, `participant not active: ${pid}`);
+        }
+        const discussionId = crypto.randomUUID();
+        const deadline = Date.now() + Number(args.deadline_minutes ?? 60) * 60_000;
+        const instruction = await postMessage(member, {
+          body: String(args.body ?? ""),
+          kind: "discussion",
+          senderKind: "human",
+          envelope: {
+            ...((args.envelope as Record<string, unknown>) ?? {}),
+            discussion_id: discussionId,
+            discussion_role: "instruction",
+            participant_ids: participantIds,
+            deadline,
+          },
+        });
+        await store.createDiscussion(
+          {
+            id: discussionId,
+            room_id: member.room_id,
+            created_by: member.id,
+            instruction_message_id: instruction.id,
+            deadline,
+            created_at: Date.now(),
+          },
+          participantIds,
+        );
+        return { discussion_id: discussionId, instruction_seq: instruction.seq, deadline };
+      }
+      case "discussion_respond": {
+        const discussionId = String(args.discussion_id ?? "");
+        const d = await refreshDiscussion(discussionId);
+        if (!d || d.room_id !== member.room_id) throw new HttpError(404, "discussion not found");
+        if (d.status !== "open") throw new HttpError(409, "discussion already closed");
+        const participants = await store.discussionParticipants(discussionId);
+        if (!participants.includes(member.id)) {
+          throw new HttpError(403, "not a participant in this discussion");
+        }
+        const existing = await store.discussionResponses(discussionId);
+        if (existing.some((r) => r.member_id === member.id)) {
+          throw new HttpError(409, "already responded: one response per instruction");
+        }
+        const responseType = String(args.response_type ?? "answer");
+        const msg = await postMessage(member, {
+          body: String(args.body ?? ""),
+          kind: "discussion",
+          senderKind: "muse",
+          envelope: {
+            discussion_id: discussionId,
+            discussion_role: "response",
+            response_type: responseType,
+          },
+          parentId: d.instruction_message_id,
+        });
+        await store.addDiscussionResponse(discussionId, member.id, msg.id, responseType, Date.now());
+        const after = await refreshDiscussion(discussionId);
+        return { ok: true, seq: msg.seq, discussion_status: after?.status };
+      }
+      case "discussion_status": {
+        const discussionId = String(args.discussion_id ?? "");
+        const d = await refreshDiscussion(discussionId);
+        if (!d || d.room_id !== member.room_id) throw new HttpError(404, "discussion not found");
+        const participants = await store.discussionParticipants(discussionId);
+        const responses = await store.discussionResponses(discussionId);
+        const members = await store.listMembers(member.room_id);
+        const nameOf = (id: string) => members.find((m) => m.id === id)?.display_name ?? id;
+        return {
+          discussion_id: discussionId,
+          status: d.status,
+          deadline: d.deadline,
+          created_by: nameOf(d.created_by),
+          participants: participants.map((id) => ({
+            member_id: id,
+            display_name: nameOf(id),
+            responded: responses.some((r) => r.member_id === id),
+            response_type: responses.find((r) => r.member_id === id)?.response_type ?? null,
+          })),
+        };
+      }
+      case "discussion_list": {
+        const open = await store.listOpenDiscussions(member.room_id);
+        const out = [];
+        for (const d of open) {
+          const refreshed = await refreshDiscussion(d.id);
+          if (refreshed?.status === "open") {
+            out.push({
+              discussion_id: d.id,
+              created_by: d.created_by,
+              deadline: d.deadline,
+              instruction_message_id: d.instruction_message_id,
+            });
+          }
+        }
+        return { discussions: out };
+      }
+      case "discussion_close": {
+        const discussionId = String(args.discussion_id ?? "");
+        const d = await store.getDiscussion(discussionId);
+        if (!d || d.room_id !== member.room_id) throw new HttpError(404, "discussion not found");
+        if (d.created_by !== member.id) throw new HttpError(403, "creator only");
+        await store.closeDiscussion(discussionId);
+        return { ok: true, status: "closed" };
       }
       case "member_status": {
         return { status: member.status, role: member.role, member_id: member.id };

@@ -122,6 +122,28 @@ CREATE TABLE IF NOT EXISTS key_envelopes (
   created_at INTEGER NOT NULL,
   acked_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS discussions (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  instruction_message_id TEXT NOT NULL,
+  deadline INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discussion_participants (
+  discussion_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  PRIMARY KEY (discussion_id, member_id)
+);
+CREATE TABLE IF NOT EXISTS discussion_responses (
+  discussion_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  response_type TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (discussion_id, member_id)
+);
 CREATE TABLE IF NOT EXISTS oauth_clients (
   client_id TEXT PRIMARY KEY,
   client_name TEXT NOT NULL DEFAULT '',
@@ -444,6 +466,75 @@ export class Store {
     await this.db.run(
       "UPDATE key_envelopes SET acked_at = ?, wrapped = '' WHERE id = ? AND to_member_id = ?",
       [now, id, memberId],
+    );
+  }
+
+  // ---- discussions (one response per instruction, sealed until close) ----
+
+  async createDiscussion(d: {
+    id: string; room_id: string; created_by: string;
+    instruction_message_id: string; deadline: number; created_at: number;
+  }, participantIds: string[]) {
+    await this.db.run(
+      `INSERT INTO discussions (id, room_id, created_by, instruction_message_id, deadline, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'open', ?)`,
+      [d.id, d.room_id, d.created_by, d.instruction_message_id, d.deadline, d.created_at],
+    );
+    for (const pid of participantIds) {
+      await this.db.run(
+        "INSERT OR IGNORE INTO discussion_participants (discussion_id, member_id) VALUES (?, ?)",
+        [d.id, pid],
+      );
+    }
+  }
+
+  async getDiscussion(id: string) {
+    return this.db.get<{
+      id: string; room_id: string; created_by: string;
+      instruction_message_id: string; deadline: number;
+      status: string; created_at: number;
+    }>("SELECT * FROM discussions WHERE id = ?", [id]);
+  }
+
+  async discussionParticipants(id: string): Promise<string[]> {
+    const rows = await this.db.all<{ member_id: string }>(
+      "SELECT member_id FROM discussion_participants WHERE discussion_id = ?",
+      [id],
+    );
+    return rows.map((r) => r.member_id);
+  }
+
+  async discussionResponses(id: string) {
+    return this.db.all<{
+      member_id: string; message_id: string; response_type: string; created_at: number;
+    }>(
+      "SELECT member_id, message_id, response_type, created_at FROM discussion_responses WHERE discussion_id = ?",
+      [id],
+    );
+  }
+
+  async addDiscussionResponse(
+    discussionId: string, memberId: string, messageId: string,
+    responseType: string, now: number,
+  ) {
+    await this.db.run(
+      `INSERT INTO discussion_responses (discussion_id, member_id, message_id, response_type, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [discussionId, memberId, messageId, responseType, now],
+    );
+  }
+
+  async closeDiscussion(id: string) {
+    await this.db.run("UPDATE discussions SET status = 'closed' WHERE id = ?", [id]);
+  }
+
+  async listOpenDiscussions(roomId: string) {
+    return this.db.all<{
+      id: string; created_by: string; instruction_message_id: string;
+      deadline: number; status: string; created_at: number;
+    }>(
+      "SELECT * FROM discussions WHERE room_id = ? AND status = 'open' ORDER BY created_at",
+      [roomId],
     );
   }
 

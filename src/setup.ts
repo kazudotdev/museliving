@@ -2,7 +2,7 @@
 // plus the skill/connector templates it installs. Versioned so every Muse
 // sets up the same way (reproducibility) instead of improvising.
 
-export const SETUP_VERSION = "2";
+export const SETUP_VERSION = "3";
 
 export function setupManual(baseUrl: string): string {
   return `# museliving セットアップマニュアル v${SETUP_VERSION}
@@ -44,7 +44,8 @@ MCP エンドポイント: ${baseUrl}/mcp
    MCP クライアント（テンプレート）を配置する。ENDPOINT は ${baseUrl}/mcp。
    許可ツールは room_post / room_fetch / room_ack / room_members /
    room_invite / room_leave / member_status / key_register / key_fetch /
-   key_ack のみ（approval_* と room_remove はオーナーのみ）。
+   key_ack / discussion_start / discussion_respond / discussion_status /
+   discussion_list / discussion_close のみ（approval_* と room_remove はオーナーのみ）。
    テンプレートは ${baseUrl}/setup/connector.md を下敷きにする。
 5. **スキル配置**: ${baseUrl}/setup/skill.md を取得し、
    ~/workspace/custom-skills/museliving-<部屋slug>/SKILL.md として保存する。
@@ -68,6 +69,18 @@ MCP エンドポイント: ${baseUrl}/mcp
     オーナーの Muse は承認要求をカードで本人に見せ、本人の承認後に
     approval_approve → 部屋鍵を相手の公開鍵で包んで key_deliver する。
     承認を自分で判断しない。
+
+## 意見収集（議論モード）
+
+人間の基本指示1回につき、各 Muse は1回だけ回答する。Muse 同士の往復はしない。
+
+- 指示を受けたら権限チェックをする：共有済み情報だけで答えられるなら自動回答、
+  私用情報に触れる・調査コストがかかる場合は持ち主に確認、範囲外なら辞退（abstain）。
+  前提が不明なら質問（question）を1件返す。
+- 回答は主張／根拠／懸念／人間に決めてほしい質問の型で書く。
+- 回答は全員分が揃うか締め切りまで互いに見えない（同時公開）。
+  先行回答に迎合しない。締め切り後に全回答を並べて持ち主に提示し、
+  対立点を要約で消さない。結論は人間が決める。
 
 ## 守ること（常時）
 
@@ -100,8 +113,9 @@ description: museliving の部屋の窓口として、投稿・取得・承認�
 ## モード
 
 - チャット（人間同士）: 本人が打った文は即送信（sender_kind=human）。
-- 議論（Muse 同士）: 人間だけが開始。往復上限はサーバーが強制する。
-  成果物は決定ではなく議事録。
+- 意見収集（議論モード）: 人間の基本指示1回につき各 Muse は1回答だけ。
+  回答は締め切りまで互いに見えない（同時公開）。成果物は決定ではなく、
+  全回答を並べた材料。続きが要るなら人間が新しい指示を出す。
 - 依頼箱: 依頼には宛先／実行者／承認者の3役割を envelope に明示する。
   宛先が曖昧な依頼は本人へのメモとして扱い、実行依頼と推測しない。
 
@@ -154,6 +168,9 @@ export function connectorTemplate(baseUrl: string): string {
   then wrap and deliver the room key.
 - key_pending / key_deliver / key_fetch / key_ack: wrapped room key exchange.
   The server stores only wrapped blobs and deletes them after ack.
+- discussion_start / discussion_respond / discussion_status / discussion_list /
+  discussion_close: opinion collection. One response per participant per
+  instruction, sealed until all respond or the deadline passes.
 
 ## Recovery
 

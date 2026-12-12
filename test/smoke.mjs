@@ -281,6 +281,72 @@ try {
     "owner",
   );
 
+  // Opinion collection: one sealed response per participant per instruction.
+  const memberList = await mcp(taroToken, "tools/call", { name: "room_members", arguments: {} });
+  const ids = memberList.result.structuredContent.members.map((m) => m.id);
+  const disc = await mcp(taroToken, "tools/call", {
+    name: "discussion_start",
+    arguments: {
+      body: runCrypto("encrypt", join(work, "room.json"), "週末の予定、候補を出して"),
+      participant_ids: ids,
+      deadline_minutes: 60,
+      envelope: { scope: "shared calendar only" },
+    },
+  });
+  const discussionId = disc.result.structuredContent.discussion_id;
+  assert.ok(discussionId);
+
+  const resp1 = await mcp(taroToken, "tools/call", {
+    name: "discussion_respond",
+    arguments: {
+      discussion_id: discussionId,
+      body: runCrypto("encrypt", join(work, "room.json"), "土曜午前が空いてる"),
+      response_type: "answer",
+    },
+  });
+  assert.equal(resp1.result.structuredContent.discussion_status, "open");
+
+  // Sealed: hanako cannot see taro's response before close.
+  const sealedFetch = await mcp(hanakoToken, "tools/call", {
+    name: "room_fetch",
+    arguments: { after_seq: 0, limit: 200 },
+  });
+  const sealedBodies = sealedFetch.result.structuredContent.messages
+    .filter((m) => m.envelope.discussion_role === "response");
+  assert.equal(sealedBodies.length, 0, "responses must stay sealed until close");
+
+  // One response only.
+  const dup = await mcp(taroToken, "tools/call", {
+    name: "discussion_respond",
+    arguments: { discussion_id: discussionId, body: "x", response_type: "answer" },
+  });
+  assert.ok(dup.error, "second response must be rejected");
+
+  const resp2 = await mcp(hanakoToken, "tools/call", {
+    name: "discussion_respond",
+    arguments: {
+      discussion_id: discussionId,
+      body: runCrypto("encrypt", join(work, "hanako-room.json"), "日曜午後なら可能"),
+      response_type: "answer",
+    },
+  });
+  assert.equal(resp2.result.structuredContent.discussion_status, "closed");
+
+  // After close both responses are readable.
+  const openFetch = await mcp(hanakoToken, "tools/call", {
+    name: "room_fetch",
+    arguments: { after_seq: 0, limit: 200 },
+  });
+  const revealed = openFetch.result.structuredContent.messages
+    .filter((m) => m.envelope.discussion_role === "response");
+  assert.equal(revealed.length, 2);
+  const status = await mcp(taroToken, "tools/call", {
+    name: "discussion_status",
+    arguments: { discussion_id: discussionId },
+  });
+  assert.equal(status.result.structuredContent.status, "closed");
+  assert.ok(status.result.structuredContent.participants.every((x) => x.responded));
+
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
     method: "POST",
