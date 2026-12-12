@@ -328,11 +328,11 @@ const esc = (s) => String(s ?? "")
 
 const THEMES = {
   line: {
-    wrap: "background:linear-gradient(180deg,#93a9c4,#8aa3bf);padding:0 14px 16px;border-radius:16px;color:#1c2b3a;overflow:hidden",
+    wrap: "background:#8cabd6;padding:0 14px 16px;border-radius:16px;color:#1c2b3a;overflow:hidden",
     head: "margin:0 -14px 12px;padding:11px 14px;background:rgba(255,255,255,.92);font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:center",
-    bubble: "background:#fff;border-radius:4px 18px 18px 18px;padding:9px 13px;box-shadow:0 1px 2px rgba(30,50,80,.18)",
-    meBubble: "background:#a8e063;border-radius:18px 4px 18px 18px;padding:9px 13px;box-shadow:0 1px 2px rgba(30,50,80,.18)",
-    req: "background:#fff;border-radius:18px;padding:13px;margin-top:14px;box-shadow:0 2px 6px rgba(30,50,80,.2)",
+    bubble: "background:#fff;border-radius:22px;padding:12px 16px;line-height:1.6",
+    meBubble: "background:#8de055;border-radius:22px;padding:12px 16px;line-height:1.6",
+    req: "background:#fff;border-radius:22px;padding:14px 16px;margin-top:14px",
     chip: "font-size:11px;background:#eef4fa;color:#3a5a7a;border-radius:999px;padding:2px 9px",
     approve: "flex:1;padding:9px;border:0;border-radius:999px;background:#06c755;color:#fff;font-weight:700;cursor:pointer",
     reject: "flex:1;padding:9px;border:0;border-radius:999px;background:#e5e9ec;color:#555;cursor:pointer",
@@ -408,7 +408,7 @@ html += '<div style="' + theme.head + '"><span>' + esc(data.room_name) + "</span
   (data.unread ? "<span>未読 " + esc(data.unread) + "</span>" : "") + "</div>";
 
 if (themeName === "line" && data.date) {
-  html += '<div style="text-align:center;margin:2px 0 12px"><span style="background:rgba(40,60,90,.35);color:#fff;font-size:11px;border-radius:999px;padding:3px 12px">' +
+  html += '<div style="text-align:center;margin:2px 0 12px"><span style="background:rgba(80,100,130,.45);color:#fff;font-size:11px;border-radius:999px;padding:3px 12px">' +
     esc(data.date) + "</span></div>";
 }
 for (const m of data.messages || []) {
@@ -419,13 +419,13 @@ for (const m of data.messages || []) {
   if (themeName === "line") {
     // LINE-style: name above the bubble in white, curved tail toward the
     // avatar, timestamp and read mark beside the bubble.
-    const tailColor = m.is_me ? "#a8e063" : "#fff";
+    const tailColor = m.is_me ? "#8de055" : "#fff";
     const tailSvg = m.is_me
-      ? '<svg width="12" height="14" viewBox="0 0 12 14" style="position:absolute;top:0;right:-7px"><path d="M0 0 Q10 1 12 14 Q6 7 0 7 Z" fill="' + tailColor + '"/></svg>'
-      : '<svg width="12" height="14" viewBox="0 0 12 14" style="position:absolute;top:0;left:-7px"><path d="M12 0 Q2 1 0 14 Q6 7 12 7 Z" fill="' + tailColor + '"/></svg>';
+      ? '<svg width="14" height="16" viewBox="0 0 14 16" style="position:absolute;top:2px;right:-8px"><path d="M2 0 Q12 2 14 16 Q8 6 0 6 Q0 2 2 0 Z" fill="' + tailColor + '"/></svg>'
+      : '<svg width="14" height="16" viewBox="0 0 14 16" style="position:absolute;top:2px;left:-8px"><path d="M12 0 Q2 2 0 16 Q6 6 14 6 Q14 2 12 0 Z" fill="' + tailColor + '"/></svg>';
     const meta = (m.read ? "既読<br>" : "") + esc(m.time || "");
     const metaHtml = meta
-      ? '<div style="font-size:10px;color:rgba(255,255,255,.85);line-height:1.35;align-self:flex-end;margin-bottom:2px;' +
+      ? '<div style="font-size:10px;color:#4d6178;line-height:1.35;align-self:flex-end;margin-bottom:2px;' +
         (m.is_me ? "text-align:right" : "") + '">' + meta + "</div>"
       : "";
     inner =
