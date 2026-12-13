@@ -406,7 +406,7 @@ try {
     name: "attachment_put",
     arguments: { ciphertext: "x".repeat(3_000_001) },
   });
-  assert.ok(tooBig.result.isError || tooBig.error);
+  assert.ok(tooBig.error || tooBig.result?.isError);
 
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
