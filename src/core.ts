@@ -102,25 +102,30 @@ export function createApp(store: Store, config: Config) {
   // Note: the registry is in-memory. On Cloudflare Workers this only
   // reaches bridges connected to the same isolate; use the Node target
   // or add a Durable Object for multi-isolate wake delivery.
-  const wakeStreams = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>();
+  const wakeStreams = new Map<
+    string,
+    { roomId: string; controllers: Set<ReadableStreamDefaultController<Uint8Array>> }
+  >();
   const encoder = new TextEncoder();
+  function wakeConnected(memberId: string): boolean {
+    return (wakeStreams.get(memberId)?.controllers.size ?? 0) > 0;
+  }
   function notifyWake(roomId: string, exceptMemberId: string, event: Record<string, unknown>): void {
     const payload = encoder.encode(`event: wake\ndata: ${JSON.stringify(event)}\n\n`);
-    for (const [memberId, controllers] of wakeStreams) {
-      if (memberId === exceptMemberId) continue;
-      for (const controller of controllers) {
+    for (const [memberId, entry] of wakeStreams) {
+      if (memberId === exceptMemberId || entry.roomId !== roomId) continue;
+      for (const controller of entry.controllers) {
         try {
           controller.enqueue(payload);
         } catch {
-          controllers.delete(controller);
+          entry.controllers.delete(controller);
         }
       }
     }
-    void roomId;
   }
 
   function closeWakeStreams(memberId: string): void {
-    const controllers = wakeStreams.get(memberId);
+    const controllers = wakeStreams.get(memberId)?.controllers;
     if (!controllers) return;
     for (const controller of controllers) {
       try { controller.close(); } catch { /* already closed */ }
@@ -550,7 +555,21 @@ export function createApp(store: Store, config: Config) {
           envelope: (args.envelope as Record<string, unknown>) ?? {},
           parentId: (args.parent_id as string) ?? null,
         });
-        return { id: msg.id, seq: msg.seq, hop: msg.hop };
+        const others = (await store.listMembers(member.room_id)).filter(
+          (m) => m.id !== member.id && m.status === "active" && !wakeConnected(m.id),
+        );
+        return {
+          id: msg.id,
+          seq: msg.seq,
+          hop: msg.hop,
+          ...(others.length
+            ? {
+                wake_warning:
+                  `次の参加者は wake ブリッジ未接続のため新着に気づけません: ` +
+                  others.map((m) => m.display_name).join("、"),
+              }
+            : {}),
+        };
       }
       case "request_create": {
         const actor = await store.getMember(String(args.actor_id ?? ""));
@@ -651,6 +670,7 @@ export function createApp(store: Store, config: Config) {
             role: m.role,
             status: m.status,
             is_you: m.id === member.id,
+            wake_connected: wakeConnected(m.id),
           })),
         };
       }
@@ -979,8 +999,10 @@ export function createApp(store: Store, config: Config) {
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             controllerRef = controller;
-            if (!wakeStreams.has(member.id)) wakeStreams.set(member.id, new Set());
-            wakeStreams.get(member.id)!.add(controller);
+            if (!wakeStreams.has(member.id)) {
+              wakeStreams.set(member.id, { roomId: member.room_id, controllers: new Set() });
+            }
+            wakeStreams.get(member.id)!.controllers.add(controller);
             controller.enqueue(encoder.encode(`event: ready\ndata: {"room_id":"${member.room_id}"}\n\n`));
             heartbeat = setInterval(() => {
               try {
@@ -992,7 +1014,7 @@ export function createApp(store: Store, config: Config) {
           },
           cancel() {
             if (heartbeat) clearInterval(heartbeat);
-            if (controllerRef) wakeStreams.get(member.id)?.delete(controllerRef);
+            if (controllerRef) wakeStreams.get(member.id)?.controllers.delete(controllerRef);
           },
         });
         return new Response(stream, {
