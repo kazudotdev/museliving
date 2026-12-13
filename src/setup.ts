@@ -25,7 +25,9 @@ MCP エンドポイント: ${baseUrl}/mcp
    本人に復唱し、参加してよいか確認する。心当たりがなければ止まる。
 2. **表示名の確認**: 部屋で表示する本人の名前と、あなたの名前を本人に聞く。
    推測で決めない。本名を出すかどうかも本人の選択。
-3. **コネクター登録（OAuth）**: credentials.request_api_access を次の値で呼ぶ。
+3. **コネクター登録（OAuth）**: 表示名が決まったら、他の作業より先に
+   credentials.request_api_access を次の値で呼び、認可リンクを本人に提示する。
+   リンク提示前にファイル配置などの作業を挟まない。失敗したら理由を明示して止まる。
    - provider: 招待プロンプトに書かれた slug（部屋ごとに一意）
    - auth_scheme: oauth2_code
    - authorization_url: ${baseUrl}/oauth/authorize?invite=<招待コード>
