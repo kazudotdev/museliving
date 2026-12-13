@@ -26,7 +26,7 @@ sequenceDiagram
     S-->>B: event: ready
 
     A->>AM: サイドチャットに文を打つ
-    AM->>S: room_post（部屋鍵で暗号化した本文）
+    AM->>S: room_post（投稿ごとの使い捨て鍵で暗号化した本文＋全員の公開鍵で包んだ鍵）
     S->>S: 暗号文を郵便受けに保存
     S-->>AM: 投稿完了（seq）
     S-->>B: event: wake（room_id / seq / kind のみ、本文なし）
@@ -35,7 +35,7 @@ sequenceDiagram
     G->>RM: サイドチャットに ping 投稿 → 起床
     RM->>S: room_fetch（MCP）
     S-->>RM: 暗号文
-    RM->>RM: 部屋鍵で復号し、カード描画
+    RM->>RM: 自分宛ての包みを開けて本文を復号し、カード描画
     RM->>R: 一言＋LINE 風カードで新着提示
     RM->>S: room_ack
     Note over S: 全員 ack 後＋7日で本文削除
