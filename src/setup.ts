@@ -28,7 +28,10 @@ MCP エンドポイント: ${baseUrl}/mcp
 3. **コネクター登録（OAuth）**: credentials.request_api_access を次の値で呼ぶ。
    - provider: 招待プロンプトに書かれた slug（部屋ごとに一意）
    - auth_scheme: oauth2_code
-   - authorization_url: ${baseUrl}/oauth/authorize
+   - authorization_url: ${baseUrl}/oauth/authorize?invite=<招待コード>
+     （招待コードが認可画面に自動入力される。プラットフォームが
+     クエリを落とす場合は手入力になる）
+   - client_id を求められたら固定値 museliving、client_secret は空欄
    - token_url: ${baseUrl}/oauth/token
    - registration_url: ${baseUrl}/oauth/register
    - revoke_url: ${baseUrl}/oauth/revoke

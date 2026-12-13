@@ -77,7 +77,7 @@ export function createApp(store: Store, config: Config) {
     role: "owner" | "member",
     expectedName: string | null = null,
   ): Promise<{ code: string; url: string; expiresAt: number }> {
-    const code = randomToken(18);
+    const code = randomToken(9); // 12 chars, easier to copy
     const expiresAt = Date.now() + 7 * DAY;
     await store.createInvite({
       code_hash: await sha256Hex(code),

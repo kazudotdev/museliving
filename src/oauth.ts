@@ -124,10 +124,16 @@ export function createOAuth(store: Store, baseUrl: string, hooks: OAuthHooks) {
     const responseType = url.searchParams.get("response_type") ?? "";
 
     const client = await store.getClient(clientId);
-    if (!client) return oauthError("invalid_client", "unknown client_id");
-    const allowed = JSON.parse(client.redirect_uris) as string[];
-    if (!allowed.includes(redirectUri)) {
-      return oauthError("invalid_request", "redirect_uri not registered");
+    if (!client && clientId !== "museliving") {
+      return oauthError("invalid_client", "unknown client_id");
+    }
+    if (client) {
+      const allowed = JSON.parse(client.redirect_uris) as string[];
+      if (!allowed.includes(redirectUri)) {
+        return oauthError("invalid_request", "redirect_uri not registered");
+      }
+    } else if (!redirectUri.startsWith("https://")) {
+      return oauthError("invalid_request", "redirect_uri must be https");
     }
     if (responseType !== "code" || !challenge || method !== "S256") {
       return oauthError("invalid_request", "response_type=code and PKCE S256 are required");
@@ -151,7 +157,7 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
 <input type="hidden" name="code_challenge" value="${esc(challenge)}">
 <input type="hidden" name="state" value="${esc(state)}">
 <label>招待コード（招待URLの貼り付けでも可）</label>
-<input name="invite_code" required autocomplete="off">
+<input name="invite_code" required autocomplete="off" value="${esc(url.searchParams.get("invite") ?? "")}">
 <label>部屋で表示するあなたの名前</label>
 <input name="display_name" required>
 <label>あなたの Muse の名前</label>
@@ -186,7 +192,10 @@ dn.addEventListener('input',upd);mn.addEventListener('input',upd);
     const museName = (form.get("muse_name") ?? "").trim();
 
     const client = await store.getClient(clientId);
-    if (!client || !(JSON.parse(client.redirect_uris) as string[]).includes(redirectUri)) {
+    const clientOk = client
+      ? (JSON.parse(client.redirect_uris) as string[]).includes(redirectUri)
+      : clientId === "museliving" && redirectUri.startsWith("https://");
+    if (!clientOk) {
       return oauthError("invalid_request", "bad client or redirect_uri");
     }
     if (!displayName || !museName) {
