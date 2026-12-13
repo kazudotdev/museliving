@@ -384,6 +384,35 @@ const THEMES = {
   },
 };
 
+
+// Rich content: a message may carry an image, a link card, or an HTML
+// fragment in addition to (or instead of) text. HTML from another
+// participant is untrusted, so it renders in a sandboxed iframe with
+// scripts disabled; it can never run code in the viewer's card.
+function richContent(m) {
+  let out = "";
+  if (m.image_url) {
+    out += '<img src="' + esc(m.image_url) + '" alt="' + esc(m.image_alt || "") +
+      '" style="display:block;max-width:240px;width:100%;border-radius:12px;margin-bottom:6px">';
+  }
+  if (m.text) out += esc(m.text);
+  if (m.link && m.link.url) {
+    out += '<a href="' + esc(m.link.url) + '" style="display:block;margin-top:6px;' +
+      'background:rgba(0,0,0,.05);border-radius:10px;padding:8px 10px;' +
+      'color:inherit;text-decoration:none">' +
+      '<span style="font-weight:700;font-size:12px">' + esc(m.link.title || m.link.url) + "</span>" +
+      (m.link.description
+        ? '<span style="display:block;font-size:11px;opacity:.65;margin-top:2px">' + esc(m.link.description) + "</span>"
+        : "") + "</a>";
+  }
+  if (m.html) {
+    out += '<iframe sandbox="" srcdoc="' + esc(m.html) +
+      '" style="display:block;width:260px;max-width:100%;height:180px;border:0;' +
+      'border-radius:12px;background:#fff;margin-top:6px"></iframe>';
+  }
+  return out;
+}
+
 const themeName = process.argv[2] || "line";
 const theme = THEMES[themeName];
 if (!theme) {
@@ -433,14 +462,14 @@ for (const m of data.messages || []) {
       '<div>' +
       (m.is_me ? "" : '<div style="font-size:11px;color:rgba(255,255,255,.92);margin:1px 2px 3px">' + esc(label) + "</div>") +
       '<div style="position:relative;' + bubbleStyle + '">' + tailSvg +
-      esc(m.text) +
+      richContent(m) +
       (m.note ? '<div style="font-size:11px;opacity:.55;margin-top:4px;padding-top:4px;border-top:1px solid rgba(0,0,0,.08)">' + esc(m.note) + "</div>" : "") +
       "</div></div>" + metaHtml + "</div>";
   } else {
     inner =
       '<div style="' + bubbleStyle + '">' +
       '<div style="font-size:11px;opacity:.65;margin-bottom:2px">' + esc(label) + "</div>" +
-      esc(m.text) +
+      richContent(m) +
       (m.note ? '<div style="font-size:11px;opacity:.6;margin-top:3px">' + esc(m.note) + "</div>" : "") +
       "</div>";
   }

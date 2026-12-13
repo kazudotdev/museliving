@@ -370,6 +370,24 @@ try {
   }
   assert.throws(() => execFileSync("node", [renderPath, "nope", cardPath], { encoding: "utf8" }));
 
+  // Rich content: image, link card, sandboxed HTML.
+  const richData = {
+    room_name: "サンプル家",
+    messages: [
+      { sender_name: "Taro", sender_kind: "human", is_me: true, image_url: "https://example.com/a.jpg", text: "写真" },
+      { sender_name: "Hanakoの Muse", sender_kind: "muse", is_other_muse: true,
+        link: { url: "https://example.com", title: "記事", description: "概要" },
+        html: "<b>表</b><script>alert(1)</script>" },
+    ],
+  };
+  const richPath = join(work, "rich.json");
+  writeFileSync(richPath, JSON.stringify(richData));
+  const richHtml = execFileSync("node", [renderPath, "line", richPath], { encoding: "utf8" });
+  assert.match(richHtml, /<img src="https:\/\/example\.com\/a\.jpg"/);
+  assert.match(richHtml, /記事/);
+  assert.match(richHtml, /<iframe sandbox=""/);
+  assert.doesNotMatch(richHtml, /<script>alert/);
+
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
     method: "POST",
