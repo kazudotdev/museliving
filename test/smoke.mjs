@@ -408,6 +408,41 @@ try {
   });
   assert.ok(tooBig.error || tooBig.result?.isError);
 
+  // Wake stream (per-user bridge): ping on other's post, not on own.
+  const wakeTok = await mcp(hanakoToken, "tools/call", { name: "wake_token_create", arguments: {} });
+  const wakeToken = wakeTok.result.structuredContent.wake_token;
+  assert.ok(wakeToken);
+  const badStream = await fetch(`${base}/wake/stream`, { headers: { authorization: "Bearer nope" } });
+  assert.equal(badStream.status, 401);
+  const streamRes = await fetch(`${base}/wake/stream`, { headers: { authorization: `Bearer ${wakeToken}` } });
+  assert.equal(streamRes.status, 200);
+  const reader = streamRes.body.getReader();
+  const decoder = new TextDecoder();
+  let received = "";
+  const readUntil = async (needle, timeoutMs = 3000) => {
+    const start = Date.now();
+    while (!received.includes(needle)) {
+      if (Date.now() - start > timeoutMs) throw new Error(`timeout waiting for ${needle}: ${received}`);
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += decoder.decode(value, { stream: true });
+    }
+  };
+  await readUntil("event: ready");
+  await mcp(taroToken, "tools/call", {
+    name: "room_post",
+    arguments: { body: cipherBody, kind: "chat", sender_kind: "human" },
+  });
+  await readUntil("event: wake");
+  assert.match(received, /"type":"new_message"/);
+  assert.doesNotMatch(received, /こんにちは/); // ping carries no body
+  await reader.cancel();
+
+  // Bridge script is served and parses.
+  const bridgePath = join(work, "bridge.mjs");
+  writeFileSync(bridgePath, await (await fetch(`${base}/setup/bridge.mjs`)).text());
+  execFileSync("node", ["--check", bridgePath]);
+
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
     method: "POST",

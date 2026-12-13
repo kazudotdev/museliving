@@ -185,6 +185,12 @@ CREATE TABLE IF NOT EXISTS attachment_fetches (
   fetched_at INTEGER NOT NULL,
   PRIMARY KEY (attachment_id, member_id)
 );
+CREATE TABLE IF NOT EXISTS wake_tokens (
+  token_hash TEXT PRIMARY KEY,
+  member_id TEXT NOT NULL,
+  room_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cursors (
   member_id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL,
@@ -630,5 +636,25 @@ export class Store {
         }
       }
     }
+  }
+
+  async createWakeToken(tokenHash: string, memberId: string, roomId: string, now: number): Promise<void> {
+    await this.db.run(
+      "INSERT INTO wake_tokens (token_hash, member_id, room_id, created_at) VALUES (?, ?, ?, ?)",
+      [tokenHash, memberId, roomId, now],
+    );
+  }
+
+  async memberByWakeTokenHash(tokenHash: string): Promise<Member | null> {
+    const row = await this.db.get<{ member_id: string }>(
+      "SELECT member_id FROM wake_tokens WHERE token_hash = ?",
+      [tokenHash],
+    );
+    if (!row) return null;
+    return this.getMember(row.member_id);
+  }
+
+  async revokeWakeTokens(memberId: string): Promise<void> {
+    await this.db.run("DELETE FROM wake_tokens WHERE member_id = ?", [memberId]);
   }
 }

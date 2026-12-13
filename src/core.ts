@@ -10,6 +10,7 @@ import {
   connectorTemplate,
   cryptoScript,
   renderScript,
+  bridgeScript,
   invitePrompt,
   setupManual,
   skillTemplate,
@@ -93,6 +94,31 @@ export function createApp(store: Store, config: Config) {
 
   // ---- domain operations (shared by HTTP and MCP) ----
 
+  // Wake streams (per-user bridge type): each participant runs their own
+  // bridge in their own environment. The bridge connects OUTBOUND to
+  // /wake/stream (SSE) and holds the Gadget credential locally; the
+  // server only pushes a content-free ping (room/seq/kind) over that
+  // connection. The server never holds Gadget tokens.
+  // Note: the registry is in-memory. On Cloudflare Workers this only
+  // reaches bridges connected to the same isolate; use the Node target
+  // or add a Durable Object for multi-isolate wake delivery.
+  const wakeStreams = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>();
+  const encoder = new TextEncoder();
+  function notifyWake(roomId: string, exceptMemberId: string, event: Record<string, unknown>): void {
+    const payload = encoder.encode(`event: wake\ndata: ${JSON.stringify(event)}\n\n`);
+    for (const [memberId, controllers] of wakeStreams) {
+      if (memberId === exceptMemberId) continue;
+      for (const controller of controllers) {
+        try {
+          controller.enqueue(payload);
+        } catch {
+          controllers.delete(controller);
+        }
+      }
+    }
+    void roomId;
+  }
+
   async function postMessage(
     member: Member,
     input: {
@@ -143,6 +169,13 @@ export function createApp(store: Store, config: Config) {
     };
     await store.insertMessage(msg);
     await store.cleanup(now, retentionGraceMs).catch(() => 0);
+    notifyWake(msg.room_id, member.id, {
+      type: "new_message",
+      room_id: msg.room_id,
+      seq: msg.seq,
+      kind: msg.kind,
+      sender_kind: msg.sender_kind,
+    });
     return msg;
   }
 
@@ -219,6 +252,14 @@ export function createApp(store: Store, config: Config) {
         },
         required: ["body"],
       },
+    },
+    {
+      name: "wake_token_create",
+      description:
+        "Create a scoped token for your own wake bridge (per-user bridge type). The bridge runs in your " +
+        "owner's own environment, connects outbound to /wake/stream, and holds the Gadget credential " +
+        "locally; the server never sees it. Creating a new token revokes previous ones.",
+      inputSchema: { type: "object", properties: {} },
     },
     {
       name: "attachment_put",
@@ -447,6 +488,12 @@ export function createApp(store: Store, config: Config) {
           parentId: (args.parent_id as string) ?? null,
         });
         return { id: msg.id, seq: msg.seq, hop: msg.hop };
+      }
+      case "wake_token_create": {
+        await store.revokeWakeTokens(member.id);
+        const token = randomToken(24);
+        await store.createWakeToken(await sha256Hex(token), member.id, member.room_id, Date.now());
+        return { wake_token: token, stream_url: `${baseUrl}/wake/stream` };
       }
       case "attachment_put": {
         const ciphertext = String(args.ciphertext ?? "");
@@ -802,6 +849,42 @@ export function createApp(store: Store, config: Config) {
       if (path === "/oauth/token" && req.method === "POST") return oauth.token(req);
       if (path === "/oauth/revoke" && req.method === "POST") return oauth.revoke(req);
 
+      // Wake stream for per-user bridges (SSE, outbound connection).
+      if (path === "/wake/stream" && req.method === "GET") {
+        const auth = req.headers.get("authorization") ?? "";
+        const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        const member = token ? await store.memberByWakeTokenHash(await sha256Hex(token)) : null;
+        if (!member || member.status !== "active") return err("unauthorized", 401);
+        let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+        let heartbeat: ReturnType<typeof setInterval> | null = null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controllerRef = controller;
+            if (!wakeStreams.has(member.id)) wakeStreams.set(member.id, new Set());
+            wakeStreams.get(member.id)!.add(controller);
+            controller.enqueue(encoder.encode(`event: ready\ndata: {"room_id":"${member.room_id}"}\n\n`));
+            heartbeat = setInterval(() => {
+              try {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+              } catch {
+                if (heartbeat) clearInterval(heartbeat);
+              }
+            }, 25_000);
+          },
+          cancel() {
+            if (heartbeat) clearInterval(heartbeat);
+            if (controllerRef) wakeStreams.get(member.id)?.delete(controllerRef);
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          },
+        });
+      }
+
       // Setup package (public; contains no secrets)
       const text = (body: string) =>
         new Response(body, { headers: { "content-type": "text/markdown; charset=utf-8" } });
@@ -810,6 +893,11 @@ export function createApp(store: Store, config: Config) {
       if (path === "/setup/connector.md") return text(connectorTemplate(baseUrl));
       if (path === "/setup/render.mjs") {
         return new Response(renderScript(), {
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        });
+      }
+      if (path === "/setup/bridge.mjs") {
+        return new Response(bridgeScript(), {
           headers: { "content-type": "text/javascript; charset=utf-8" },
         });
       }

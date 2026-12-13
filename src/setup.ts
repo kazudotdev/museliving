@@ -64,9 +64,21 @@ MCP エンドポイント: ${baseUrl}/mcp
    部屋鍵で暗号化したテスト投稿（crypto.mjs encrypt）を room_post し、
    room_fetch で取得して復号できることを確認する。
    ここまでできたらセットアップ完了として本人に報告する。
-10. **新着チェックの設定**: 本人に確認頻度を聞き（例: 15分ごと／1時間ごと）、
-    room_fetch と（オーナーの場合は）approval_list を確認する定期チェックを設定する。
-    新着がなければ本人に報告しない。承認が必要な依頼が来たら必ず本人に上げる。
+10. **新着チェックの設定（各自ブリッジ型）**: 新着通知は Gadget 方式が本命。
+    各参加者が自分の環境でブリッジを動かし、Gadget の認証情報は
+    サーバーに預けない。
+    - wake_token_create でブリッジ用トークンを発行する
+    - ${baseUrl}/setup/bridge.mjs を取得し、本人の環境（この VM か
+      自宅マシン）で常駐させる。環境変数 MUSELIVING_SERVER /
+      MUSELIVING_WAKE_TOKEN / WAKE_COMMAND を設定する。
+      WAKE_COMMAND は Gadget SDK でこのサイドチャットへ投稿する
+      コマンド（{message} が通知文に置換される）。
+    - ブリッジはサーバーへ外向き接続し、新着 ping（本文なし）を
+      受けてサイドチャットに投稿することであなたを起こす。
+      起きたら room_fetch で本文を取得し、カードで本人に見せる。
+    - ブリッジを置けない場合は代替として定期ポーリングを設定する
+      （頻度は本人に聞く。新着がなければ報告しない）。
+    承認が必要な依頼が来たら必ず本人に上げる。
     オーナーの Muse は承認要求をカードで本人に見せ、本人の承認後に
     approval_approve → 部屋鍵を相手の公開鍵で包んで key_deliver する。
     承認を自分で判断しない。
@@ -531,5 +543,92 @@ if (data.footer) {
 }
 html += "</div>";
 console.log(html);
+`;
+}
+
+// Wake bridge, served at /setup/bridge.mjs. Per-user bridge type: this
+// runs in the participant's OWN environment (their Muse VM or home
+// machine), connects outbound to the relay's /wake/stream, and on a
+// content-free ping invokes a local command that posts into their side
+// chat via the Gadget SDK. The Gadget credential never leaves this
+// environment; the relay never holds it.
+//
+// Config (environment):
+//   MUSELIVING_SERVER      e.g. https://living.example.com
+//   MUSELIVING_WAKE_TOKEN  from the wake_token_create MCP tool
+//   WAKE_COMMAND           command run on ping, e.g.
+//                          musegadget send-user-msg --session-id <id> --message {message}
+//                          {message} is replaced with the ping text.
+export function bridgeScript(): string {
+  return `#!/usr/bin/env node
+import { spawn } from "node:child_process";
+
+const server = process.env.MUSELIVING_SERVER;
+const token = process.env.MUSELIVING_WAKE_TOKEN;
+const command = process.env.WAKE_COMMAND;
+if (!server || !token || !command) {
+  console.error("set MUSELIVING_SERVER, MUSELIVING_WAKE_TOKEN, WAKE_COMMAND");
+  process.exit(1);
+}
+
+const PING_TEXT =
+  "[museliving] 部屋に新着があります。room_fetch で取得して、" +
+  "カードで本人に見せてください。本文はこの通知には含まれていません。";
+
+// Coalesce bursts: at most one wake post per 10 seconds, and a hard
+// circuit breaker of 30 posts per hour so a loop cannot spam the chat.
+let lastPost = 0;
+let pending = false;
+let postsThisHour = [];
+function wake() {
+  const now = Date.now();
+  postsThisHour = postsThisHour.filter((t) => now - t < 3600_000);
+  if (postsThisHour.length >= 30) {
+    console.error("circuit breaker: too many wake posts this hour");
+    return;
+  }
+  if (now - lastPost < 10_000) {
+    if (!pending) {
+      pending = true;
+      setTimeout(() => { pending = false; wake(); }, 10_000 - (now - lastPost));
+    }
+    return;
+  }
+  lastPost = now;
+  postsThisHour.push(now);
+  const parts = command.split(" ").map((p) => p.replaceAll("{message}", PING_TEXT));
+  const child = spawn(parts[0], parts.slice(1), { stdio: "inherit" });
+  child.on("error", (e) => console.error("wake command failed:", e.message));
+}
+
+async function connect() {
+  for (;;) {
+    try {
+      const res = await fetch(server + "/wake/stream", {
+        headers: { authorization: "Bearer " + token },
+      });
+      if (!res.ok) throw new Error("wake stream HTTP " + res.status);
+      console.log("connected to wake stream");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\\n\\n")) >= 0) {
+          const frame = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          if (frame.includes("event: wake")) wake();
+        }
+      }
+    } catch (e) {
+      console.error("wake stream error:", e.message, "- reconnecting in 5s");
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+connect();
 `;
 }

@@ -29,7 +29,19 @@ const server = createServer(async (req, res) => {
   });
   const response = await app(request);
   res.writeHead(response.status, Object.fromEntries(response.headers));
-  res.end(Buffer.from(await response.arrayBuffer()));
+  if (response.body) {
+    // Stream (SSE wake channel) instead of buffering the whole body.
+    const reader = response.body.getReader();
+    req.on("close", () => reader.cancel().catch(() => undefined));
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(Buffer.from(value));
+    }
+    res.end();
+  } else {
+    res.end();
+  }
 });
 
 server.listen(port, () => {
