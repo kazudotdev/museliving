@@ -167,7 +167,7 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
     const redirectUri = form.get("redirect_uri") ?? "";
     const challenge = form.get("code_challenge") ?? "";
     const state = form.get("state") ?? "";
-    const inviteCode = form.get("invite_code") ?? "";
+    const inviteCode = (form.get("invite_code") ?? "").trim();
     const displayName = (form.get("display_name") ?? "").trim();
     const museName = (form.get("muse_name") ?? "").trim();
 
