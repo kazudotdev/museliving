@@ -119,6 +119,15 @@ export function createApp(store: Store, config: Config) {
     void roomId;
   }
 
+  function closeWakeStreams(memberId: string): void {
+    const controllers = wakeStreams.get(memberId);
+    if (!controllers) return;
+    for (const controller of controllers) {
+      try { controller.close(); } catch { /* already closed */ }
+    }
+    wakeStreams.delete(memberId);
+  }
+
   async function postMessage(
     member: Member,
     input: {
@@ -259,6 +268,11 @@ export function createApp(store: Store, config: Config) {
         "Create a scoped token for your own wake bridge (per-user bridge type). The bridge runs in your " +
         "owner's own environment, connects outbound to /wake/stream, and holds the Gadget credential " +
         "locally; the server never sees it. Creating a new token revokes previous ones.",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "wake_token_revoke",
+      description: "Revoke your wake bridge token and disconnect any connected bridge immediately.",
       inputSchema: { type: "object", properties: {} },
     },
     {
@@ -495,6 +509,11 @@ export function createApp(store: Store, config: Config) {
         await store.createWakeToken(await sha256Hex(token), member.id, member.room_id, Date.now());
         return { wake_token: token, stream_url: `${baseUrl}/wake/stream` };
       }
+      case "wake_token_revoke": {
+        await store.revokeWakeTokens(member.id);
+        closeWakeStreams(member.id);
+        return { ok: true };
+      }
       case "attachment_put": {
         const ciphertext = String(args.ciphertext ?? "");
         if (!ciphertext) throw new HttpError(400, "ciphertext required");
@@ -718,6 +737,8 @@ export function createApp(store: Store, config: Config) {
           throw new HttpError(404, "pending member not found");
         }
         await store.markLeft(target.id, Date.now());
+        await store.revokeWakeTokens(target.id);
+        closeWakeStreams(target.id);
         return { ok: true };
       }
       case "key_pending": {
@@ -750,6 +771,8 @@ export function createApp(store: Store, config: Config) {
       }
       case "room_leave": {
         await store.markLeft(member.id, Date.now());
+        await store.revokeWakeTokens(member.id);
+        closeWakeStreams(member.id);
         return { ok: true };
       }
       case "room_remove": {
@@ -759,6 +782,8 @@ export function createApp(store: Store, config: Config) {
           throw new HttpError(404, "member not found in this room");
         }
         await store.markLeft(target.id, Date.now());
+        await store.revokeWakeTokens(target.id);
+        closeWakeStreams(target.id);
         return { ok: true };
       }
       default:
