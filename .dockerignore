@@ -1,0 +1,9 @@
+.git
+node_modules
+*.db
+*.db-wal
+*.db-shm
+.wrangler
+.dev.vars
+wrangler.toml
+.env

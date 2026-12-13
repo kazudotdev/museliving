@@ -1,0 +1,21 @@
+services:
+  museliving:
+    build: .
+    restart: unless-stopped
+    environment:
+      # Long random string; only used to create rooms (POST /rooms).
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      # Public URL via Cloudflare Tunnel; must match the public hostname.
+      BASE_URL: ${BASE_URL:?set BASE_URL in .env}
+      PORT: "8787"
+      DB_PATH: /data/museliving.db
+    volumes:
+      - museliving-data:/data
+    # With Cloudflare Tunnel on the same host/network, publishing the
+    # port to localhost is enough. Remove if cloudflared shares the
+    # compose network and reaches museliving:8787 directly.
+    ports:
+      - "127.0.0.1:8787:8787"
+
+volumes:
+  museliving-data:

@@ -35,6 +35,27 @@ node src/node.ts
 - DB は SQLite ファイル1つ。バックアップはこのファイルのコピーで足りる
   （中身は暗号文とメタデータのみ）。
 
+## Docker Compose（node:slim）
+
+リポジトリ同梱の `Dockerfile` / `compose.yaml` がそのまま使える。
+
+```sh
+cat > .env <<'ENV'
+ADMIN_TOKEN=<長いランダム文字列>
+BASE_URL=https://living.example.com
+ENV
+docker compose up -d --build
+```
+
+- DB は名前付きボリューム `museliving-data` の `/data/museliving.db`。
+  バックアップはボリューム内のこのファイルのコピーで足りる。
+- ポートは `127.0.0.1:8787` にだけ公開する想定。Cloudflare Tunnel
+  （cloudflared）を同じホストで動かし、ingress の service を
+  `http://localhost:8787` に向ける。cloudflared を同じ compose
+  ネットワークに入れる場合は ports を消して `museliving:8787` を指す。
+- コンテナは非 root（node ユーザー）で動く。外部依存はないため
+  `npm install` は不要。
+
 ## リバースプロキシ（Caddy の例）
 
 ```
