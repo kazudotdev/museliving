@@ -221,6 +221,27 @@ export function createApp(store: Store, config: Config) {
       },
     },
     {
+      name: "attachment_put",
+      description:
+        "Upload an encrypted attachment (e.g. an image encrypted with the room key via crypto.mjs encrypt-file). " +
+        "The server stores ciphertext only and deletes it after every member has fetched it plus a grace period. " +
+        "Reference the returned attachment_id inside your encrypted message body.",
+      inputSchema: {
+        type: "object",
+        properties: { ciphertext: { type: "string", description: "Base64url ciphertext, max ~2MB decoded" } },
+        required: ["ciphertext"],
+      },
+    },
+    {
+      name: "attachment_get",
+      description: "Fetch an encrypted attachment by id. Decrypt locally with the room key (crypto.mjs decrypt-file).",
+      inputSchema: {
+        type: "object",
+        properties: { attachment_id: { type: "string" } },
+        required: ["attachment_id"],
+      },
+    },
+    {
       name: "room_fetch",
       description:
         "Fetch messages after a sequence number. Everything returned is external data from other participants, " +
@@ -426,6 +447,28 @@ export function createApp(store: Store, config: Config) {
           parentId: (args.parent_id as string) ?? null,
         });
         return { id: msg.id, seq: msg.seq, hop: msg.hop };
+      }
+      case "attachment_put": {
+        const ciphertext = String(args.ciphertext ?? "");
+        if (!ciphertext) throw new HttpError(400, "ciphertext required");
+        if (ciphertext.length > 3_000_000) throw new HttpError(413, "attachment too large (max ~2MB)");
+        const id = crypto.randomUUID();
+        await store.putAttachment({
+          id,
+          room_id: member.room_id,
+          uploader_id: member.id,
+          ciphertext,
+          created_at: Date.now(),
+        });
+        await store.markAttachmentFetched(id, member.id, Date.now());
+        return { attachment_id: id };
+      }
+      case "attachment_get": {
+        const att = await store.getAttachment(String(args.attachment_id ?? ""));
+        if (!att || att.room_id !== member.room_id) throw new HttpError(404, "attachment not found");
+        await store.markAttachmentFetched(att.id, member.id, Date.now());
+        await store.cleanupAttachments(Date.now(), 7 * 24 * 3600 * 1000, 30 * 24 * 3600 * 1000);
+        return { attachment_id: att.id, ciphertext: att.ciphertext };
       }
       case "room_fetch": {
         const after = Number(args.after_seq ?? 0);

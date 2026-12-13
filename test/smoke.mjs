@@ -2,7 +2,7 @@
 // MCP invite -> second member OAuth join -> post/fetch/ack -> refresh ->
 // hop limit -> leave. Run: npm test
 import { spawn, execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -387,6 +387,26 @@ try {
   assert.match(richHtml, /記事/);
   assert.match(richHtml, /<iframe sandbox=""/);
   assert.doesNotMatch(richHtml, /<script>alert/);
+
+  // Encrypted attachment round-trip through the mailbox.
+  const imgPath = join(work, "img.bin");
+  writeFileSync(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5]));
+  const attCipher = execFileSync("node", [cryptoPath, "encrypt-file", join(work, "room.json"), imgPath], { encoding: "utf8" }).trim();
+  const put = await mcp(taroToken, "tools/call", { name: "attachment_put", arguments: { ciphertext: attCipher } });
+  const attId = put.result.structuredContent.attachment_id;
+  assert.ok(attId);
+  const got = await mcp(hanakoToken, "tools/call", { name: "attachment_get", arguments: { attachment_id: attId } });
+  assert.equal(got.result.structuredContent.ciphertext, attCipher);
+  const attCipherPath = join(work, "att.txt");
+  writeFileSync(attCipherPath, got.result.structuredContent.ciphertext);
+  const outPath = join(work, "img-out.bin");
+  execFileSync("node", [cryptoPath, "decrypt-file", join(work, "hanako-room.json"), attCipherPath, outPath]);
+  assert.deepEqual([...readFileSync(outPath)], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5]);
+  const tooBig = await mcp(taroToken, "tools/call", {
+    name: "attachment_put",
+    arguments: { ciphertext: "x".repeat(3_000_001) },
+  });
+  assert.ok(tooBig.result.isError || tooBig.error);
 
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {

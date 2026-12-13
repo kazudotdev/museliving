@@ -172,6 +172,19 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  uploader_id TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attachment_fetches (
+  attachment_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (attachment_id, member_id)
+);
 CREATE TABLE IF NOT EXISTS cursors (
   member_id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL,
@@ -561,5 +574,61 @@ export class Store {
       await this.db.run("DELETE FROM messages WHERE id = ?", [r.id]);
     }
     return rows.length;
+  }
+
+  async putAttachment(a: { id: string; room_id: string; uploader_id: string; ciphertext: string; created_at: number }): Promise<void> {
+    await this.db.run(
+      "INSERT INTO attachments (id, room_id, uploader_id, ciphertext, created_at) VALUES (?, ?, ?, ?, ?)",
+      [a.id, a.room_id, a.uploader_id, a.ciphertext, a.created_at],
+    );
+  }
+
+  async getAttachment(id: string): Promise<{ id: string; room_id: string; ciphertext: string; created_at: number } | null> {
+    const row = await this.db.get<{ id: string; room_id: string; ciphertext: string; created_at: number }>(
+      "SELECT id, room_id, ciphertext, created_at FROM attachments WHERE id = ?",
+      [id],
+    );
+    return row ?? null;
+  }
+
+  async markAttachmentFetched(attachmentId: string, memberId: string, now: number): Promise<void> {
+    await this.db.run(
+      "INSERT OR IGNORE INTO attachment_fetches (attachment_id, member_id, fetched_at) VALUES (?, ?, ?)",
+      [attachmentId, memberId, now],
+    );
+  }
+
+  // Mailbox rule, same as messages: once every active member has fetched
+  // an attachment, it is deleted after the grace period. Anything never
+  // fully fetched is deleted after the hard TTL regardless.
+  async cleanupAttachments(now: number, graceMs: number, hardTtlMs: number): Promise<void> {
+    const rows = await this.db.all<{ id: string; room_id: string; created_at: number }>(
+      "SELECT id, room_id, created_at FROM attachments",
+      [],
+    );
+    for (const a of rows) {
+      if (now - a.created_at > hardTtlMs) {
+        await this.db.run("DELETE FROM attachment_fetches WHERE attachment_id = ?", [a.id]);
+        await this.db.run("DELETE FROM attachments WHERE id = ?", [a.id]);
+        continue;
+      }
+      const members = await this.db.all<{ id: string }>(
+        "SELECT id FROM members WHERE room_id = ? AND status = 'active'",
+        [a.room_id],
+      );
+      if (members.length === 0) continue;
+      const fetches = await this.db.all<{ member_id: string; fetched_at: number }>(
+        "SELECT member_id, fetched_at FROM attachment_fetches WHERE attachment_id = ?",
+        [a.id],
+      );
+      const fetchedIds = new Set(fetches.map((f) => f.member_id));
+      if (members.every((m) => fetchedIds.has(m.id))) {
+        const lastFetch = Math.max(...fetches.map((f) => f.fetched_at));
+        if (now - lastFetch > graceMs) {
+          await this.db.run("DELETE FROM attachment_fetches WHERE attachment_id = ?", [a.id]);
+          await this.db.run("DELETE FROM attachments WHERE id = ?", [a.id]);
+        }
+      }
+    }
   }
 }
