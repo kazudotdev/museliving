@@ -46,7 +46,10 @@ MCP エンドポイント: ${baseUrl}/mcp
    room_invite / room_leave / member_status / key_register / key_fetch /
    key_ack / key_pending / key_deliver / attachment_put / attachment_get /
    discussion_start / discussion_respond / discussion_status /
-   discussion_list / discussion_close のみ（approval_* と room_remove はオーナーのみ）。
+   discussion_list / discussion_close / request_create / request_list /
+   request_decide / request_report / room_read_status /
+   wake_token_create / wake_token_revoke のみ
+   （approval_* と room_remove はオーナーのみ）。
    テンプレートは ${baseUrl}/setup/connector.md を下敷きにする。
 5. **スキル配置**: ${baseUrl}/setup/skill.md を取得し、
    ~/workspace/custom-skills/museliving-<部屋slug>/SKILL.md として保存する。
