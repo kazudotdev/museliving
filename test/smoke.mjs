@@ -443,6 +443,59 @@ try {
   writeFileSync(bridgePath, await (await fetch(`${base}/setup/bridge.mjs`)).text());
   execFileSync("node", ["--check", bridgePath]);
 
+  // Request-box lifecycle: create -> decide (approver only) -> report.
+  const membersNow = await mcp(taroToken, "tools/call", { name: "room_members", arguments: {} });
+  const taroId = membersNow.result.structuredContent.members.find((m) => m.display_name === "Taro").id;
+  const reqCreate = await mcp(hanakoToken, "tools/call", {
+    name: "request_create",
+    arguments: { actor_id: taroId, approver_id: taroId, expires_in_hours: 24 },
+  });
+  const requestId = reqCreate.result.structuredContent.request_id;
+  assert.equal(reqCreate.result.structuredContent.status, "pending");
+  const wrongDecide = await mcp(hanakoToken, "tools/call", {
+    name: "request_decide",
+    arguments: { request_id: requestId, decision: "approved" },
+  });
+  assert.ok(wrongDecide.error || wrongDecide.result?.isError);
+  const decide = await mcp(taroToken, "tools/call", {
+    name: "request_decide",
+    arguments: { request_id: requestId, decision: "approved" },
+  });
+  assert.equal(decide.result.structuredContent.status, "approved");
+  const report = await mcp(taroToken, "tools/call", {
+    name: "request_report",
+    arguments: { request_id: requestId },
+  });
+  assert.equal(report.result.structuredContent.status, "done");
+  const reqList = await mcp(hanakoToken, "tools/call", { name: "request_list", arguments: {} });
+  assert.equal(reqList.result.structuredContent.requests[0].status, "done");
+
+  // Read receipts.
+  const readStatus = await mcp(taroToken, "tools/call", { name: "room_read_status", arguments: {} });
+  assert.ok(Array.isArray(readStatus.result.structuredContent.read_status));
+
+  // Discussion card + request status rendering.
+  const discData = {
+    room_name: "サンプル家",
+    messages: [],
+    discussion: {
+      topic: "週末の過ごし方",
+      status_text: "2人中1人回答・同時公開待ち",
+      responses: [
+        { sender_name: "Taroの Muse", response_type: "answer", sealed: true },
+        { sender_name: "Hanakoの Muse", response_type: "abstain", text: "範囲外のため辞退" },
+      ],
+    },
+    request: { addressee: "マグ", actor: "マグ", approver: "Taro", text: "予定変更", status: "done" },
+  };
+  const discPath = join(work, "disc.json");
+  writeFileSync(discPath, JSON.stringify(discData));
+  const discHtml = execFileSync("node", [renderPath, "line", discPath], { encoding: "utf8" });
+  assert.match(discHtml, /意見収集：週末の過ごし方/);
+  assert.match(discHtml, /封筒の中/);
+  assert.match(discHtml, /完了/);
+  assert.doesNotMatch(discHtml, /承認する/);
+
   // Refresh rotation: old refresh token dies, new access token works.
   const refreshed = await fetch(`${base}/oauth/token`, {
     method: "POST",

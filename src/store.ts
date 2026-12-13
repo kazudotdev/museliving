@@ -191,6 +191,17 @@ CREATE TABLE IF NOT EXISTS wake_tokens (
   room_id TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS requests (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  creator_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  approver_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  expires_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS cursors (
   member_id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL,
@@ -656,5 +667,43 @@ export class Store {
 
   async revokeWakeTokens(memberId: string): Promise<void> {
     await this.db.run("DELETE FROM wake_tokens WHERE member_id = ?", [memberId]);
+  }
+
+  async createRequest(r: { id: string; room_id: string; creator_id: string; actor_id: string; approver_id: string; created_at: number; expires_at: number | null }): Promise<void> {
+    await this.db.run(
+      "INSERT INTO requests (id, room_id, creator_id, actor_id, approver_id, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+      [r.id, r.room_id, r.creator_id, r.actor_id, r.approver_id, r.created_at, r.expires_at],
+    );
+  }
+
+  async getRequest(id: string): Promise<{ id: string; room_id: string; creator_id: string; actor_id: string; approver_id: string; status: string; created_at: number; decided_at: number | null; expires_at: number | null } | null> {
+    const row = await this.db.get<{ id: string; room_id: string; creator_id: string; actor_id: string; approver_id: string; status: string; created_at: number; decided_at: number | null; expires_at: number | null }>(
+      "SELECT * FROM requests WHERE id = ?", [id]);
+    return row ?? null;
+  }
+
+  async listRequests(roomId: string): Promise<{ id: string; creator_id: string; actor_id: string; approver_id: string; status: string; created_at: number; decided_at: number | null; expires_at: number | null }[]> {
+    return this.db.all(
+      "SELECT id, creator_id, actor_id, approver_id, status, created_at, decided_at, expires_at FROM requests WHERE room_id = ? ORDER BY created_at DESC LIMIT 50",
+      [roomId]);
+  }
+
+  async setRequestStatus(id: string, status: string, now: number): Promise<void> {
+    await this.db.run("UPDATE requests SET status = ?, decided_at = ? WHERE id = ?", [status, now, id]);
+  }
+
+  async expireRequests(now: number): Promise<void> {
+    await this.db.run(
+      "UPDATE requests SET status = 'expired' WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?",
+      [now]);
+  }
+
+  // Highest seq each member has acked (read receipts).
+  async readStatus(roomId: string): Promise<{ member_id: string; acked_seq: number }[]> {
+    return this.db.all(
+      `SELECT a.member_id AS member_id, MAX(m.seq) AS acked_seq
+       FROM acks a JOIN messages m ON m.id = a.message_id
+       WHERE m.room_id = ? GROUP BY a.member_id`,
+      [roomId]);
   }
 }

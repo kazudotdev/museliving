@@ -263,6 +263,55 @@ export function createApp(store: Store, config: Config) {
       },
     },
     {
+      name: "request_create",
+      description:
+        "Create a request-box entry. The request body itself goes in an encrypted room_post; " +
+        "this records only roles and status so both sides render the same state. " +
+        "actor_id executes, approver_id decides (member ids from room_members).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          actor_id: { type: "string" },
+          approver_id: { type: "string" },
+          expires_in_hours: { type: "number" },
+        },
+        required: ["actor_id", "approver_id"],
+      },
+    },
+    {
+      name: "request_list",
+      description: "List request-box entries with roles and status (pending/approved/rejected/done/expired).",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "request_decide",
+      description:
+        "Approve or reject a pending request. Only the approver's Muse may call this, " +
+        "and only after the approver themselves said yes in their side chat.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          request_id: { type: "string" },
+          decision: { type: "string", enum: ["approved", "rejected"] },
+        },
+        required: ["request_id", "decision"],
+      },
+    },
+    {
+      name: "request_report",
+      description: "Mark an approved request done. Only the actor's Muse, after actually executing.",
+      inputSchema: {
+        type: "object",
+        properties: { request_id: { type: "string" } },
+        required: ["request_id"],
+      },
+    },
+    {
+      name: "room_read_status",
+      description: "Highest sequence number each member has acknowledged (for read receipts).",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
       name: "wake_token_create",
       description:
         "Create a scoped token for your own wake bridge (per-user bridge type). The bridge runs in your " +
@@ -502,6 +551,51 @@ export function createApp(store: Store, config: Config) {
           parentId: (args.parent_id as string) ?? null,
         });
         return { id: msg.id, seq: msg.seq, hop: msg.hop };
+      }
+      case "request_create": {
+        const actor = await store.getMember(String(args.actor_id ?? ""));
+        const approver = await store.getMember(String(args.approver_id ?? ""));
+        if (!actor || actor.room_id !== member.room_id) throw new HttpError(400, "actor not in room");
+        if (!approver || approver.room_id !== member.room_id) throw new HttpError(400, "approver not in room");
+        const id = crypto.randomUUID();
+        const hours = Number(args.expires_in_hours ?? 0);
+        await store.createRequest({
+          id,
+          room_id: member.room_id,
+          creator_id: member.id,
+          actor_id: actor.id,
+          approver_id: approver.id,
+          created_at: Date.now(),
+          expires_at: hours > 0 ? Date.now() + hours * 3600_000 : null,
+        });
+        notifyWake(member.room_id, member.id, { type: "request_created", room_id: member.room_id, request_id: id });
+        return { request_id: id, status: "pending" };
+      }
+      case "request_list": {
+        await store.expireRequests(Date.now());
+        return { requests: await store.listRequests(member.room_id) };
+      }
+      case "request_decide": {
+        const req = await store.getRequest(String(args.request_id ?? ""));
+        if (!req || req.room_id !== member.room_id) throw new HttpError(404, "request not found");
+        if (req.approver_id !== member.id) throw new HttpError(403, "only the approver can decide");
+        if (req.status !== "pending") throw new HttpError(409, `request already ${req.status}`);
+        const decision = args.decision === "approved" ? "approved" : "rejected";
+        await store.setRequestStatus(req.id, decision, Date.now());
+        notifyWake(member.room_id, member.id, { type: "request_decided", room_id: member.room_id, request_id: req.id, status: decision });
+        return { request_id: req.id, status: decision };
+      }
+      case "request_report": {
+        const req = await store.getRequest(String(args.request_id ?? ""));
+        if (!req || req.room_id !== member.room_id) throw new HttpError(404, "request not found");
+        if (req.actor_id !== member.id) throw new HttpError(403, "only the actor can report");
+        if (req.status !== "approved") throw new HttpError(409, `request is ${req.status}, not approved`);
+        await store.setRequestStatus(req.id, "done", Date.now());
+        notifyWake(member.room_id, member.id, { type: "request_done", room_id: member.room_id, request_id: req.id });
+        return { request_id: req.id, status: "done" };
+      }
+      case "room_read_status": {
+        return { read_status: await store.readStatus(member.room_id) };
       }
       case "wake_token_create": {
         await store.revokeWakeTokens(member.id);

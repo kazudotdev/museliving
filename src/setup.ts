@@ -111,6 +111,29 @@ systemd ユーザーサービスか同等の仕組みを使う。VM が置き換
 5. Gadget デバイス認可自体を取り消したい場合は Muse アプリ側で
    デバイス認可を解除する
 
+## カード用データの組み立て（毎回この手順）
+
+1. room_fetch でカーソル以降を取得し、crypto.mjs decrypt で復号する
+2. room_members で sender_id → 表示名を解決する。
+   is_me は sender_id が自分の member_id と一致するか、
+   is_other_muse は sender_kind=muse かつ自分でないかで判定する
+3. room_read_status で既読（自分の投稿の seq 以下を ack 済みの相手）を判定する
+4. request_list で依頼の状態を取り、request.status / can_decide
+   （自分が承認者か）をカードデータに入れる
+5. 添付画像は attachment_get → decrypt-file の後、長辺800px・
+   JPEG品質80程度に縮小してから data URI で埋め込む
+   （カード HTML 上限 1MB を超えないため）
+6. render.mjs に渡して描画し、取得した最大 seq をカーソルとして
+   ローカルファイル（部屋slugごとの状態ファイル）に保存してから
+   room_ack する。カーソルは再起動後も読み戻す
+
+## 承認の受け方
+
+カードのボタンは見た目であり、押してもあなたは起きない。
+承認が必要な依頼を提示するときは、カードに加えてワンタップ選択
+（承認する／却下する）を必ず併記し、本人のタップか返信文で
+意思確認してから request_decide を呼ぶ。自分で判断しない。
+
 ## 画像・添付
 
 画像は暗号化した添付として郵便受けに置く。公開 URL は使わない。
@@ -485,13 +508,20 @@ if (!theme) {
 }
 const data = JSON.parse(readFileSync(process.argv[3], "utf8"));
 
+const AVATAR_COLORS = ["#f2a65a", "#7a9e7e", "#5b7fa6", "#c97b9a", "#8a7bb8", "#4aa3a2", "#d18a4a", "#6b8e4e"];
+function avatarColor(name) {
+  let h = 0;
+  for (const ch of String(name || "?")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
 function avatar(m) {
   const size = themeName === "line" ? 36 : 30;
   const initial = esc([...String(m.sender_name || "?")][0]);
   const shape = m.sender_kind === "muse" ? "border-radius:8px" : "border-radius:50%";
   const style = m.is_other_muse
     ? "background:#fff;border:2px dashed " + theme.otherColor + ";color:" + theme.otherColor
-    : "background:" + theme.avatarBg + ";color:" + (theme.avatarColor || "#fff");
+    : "background:" + (m.sender_kind === "human" ? avatarColor(m.sender_name) : theme.avatarBg) +
+      ";color:" + (theme.avatarColor || "#fff");
   return '<div style="width:' + size + 'px;height:' + size + 'px;flex:none;display:grid;place-items:center;' +
     'font-size:12px;font-weight:700;' + shape + ';' + style + '">' + initial + "</div>";
 }
@@ -550,9 +580,31 @@ if (data.request) {
     '<span style="' + theme.chip + '">実行：' + esc(r.actor) + "</span>" +
     '<span style="' + theme.chip + '">承認：' + esc(r.approver) + "</span></div>" +
     '<div style="font-size:13px">' + esc(r.text) + "</div>" +
-    '<div style="display:flex;gap:8px;margin-top:10px">' +
-    '<button style="' + theme.approve + '">承認する</button>' +
-    '<button style="' + theme.reject + '">却下</button></div></div>';
+    (r.status && r.status !== "pending"
+      ? '<div style="font-size:12px;opacity:.65;margin-top:8px;text-align:center">' +
+        esc({ approved: "承認済み・実行待ち", rejected: "却下されました", done: "完了", expired: "期限切れ" }[r.status] || r.status) +
+        "</div>"
+      : r.can_decide === false
+        ? '<div style="font-size:12px;opacity:.65;margin-top:8px;text-align:center">' + esc(r.approver) + " の承認待ち…</div>"
+        : '<div style="display:flex;gap:8px;margin-top:10px">' +
+          '<button style="' + theme.approve + '">承認する</button>' +
+          '<button style="' + theme.reject + '">却下</button></div>') +
+    "</div>";
+}
+
+if (data.discussion) {
+  const d = data.discussion;
+  html += '<div style="' + theme.req + '">' +
+    '<div style="font-weight:700;font-size:13px;margin-bottom:4px">意見収集：' + esc(d.topic) + "</div>" +
+    '<div style="font-size:11px;opacity:.65;margin-bottom:8px">' + esc(d.status_text || "") + "</div>";
+  for (const r of d.responses || []) {
+    html += '<div style="border-top:1px solid rgba(0,0,0,.08);padding:8px 0;font-size:13px;line-height:1.55">' +
+      '<div style="font-size:11px;opacity:.65;margin-bottom:2px">' + esc(r.sender_name) +
+      (r.response_type ? "（" + esc(r.response_type) + "）" : "") + "</div>" +
+      (r.sealed ? '<span style="opacity:.55">封筒の中（同時公開まで非表示）</span>' : esc(r.text)) +
+      "</div>";
+  }
+  html += "</div>";
 }
 
 if (data.footer) {
