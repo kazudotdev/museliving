@@ -44,7 +44,8 @@ MCP エンドポイント: ${baseUrl}/mcp
    MCP クライアント（テンプレート）を配置する。ENDPOINT は ${baseUrl}/mcp。
    許可ツールは room_post / room_fetch / room_ack / room_members /
    room_invite / room_leave / member_status / key_register / key_fetch /
-   key_ack / discussion_start / discussion_respond / discussion_status /
+   key_ack / key_pending / key_deliver / attachment_put / attachment_get /
+   discussion_start / discussion_respond / discussion_status /
    discussion_list / discussion_close のみ（approval_* と room_remove はオーナーのみ）。
    テンプレートは ${baseUrl}/setup/connector.md を下敷きにする。
 5. **スキル配置**: ${baseUrl}/setup/skill.md を取得し、
