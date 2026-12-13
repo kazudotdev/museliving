@@ -124,7 +124,7 @@ export function createOAuth(store: Store, baseUrl: string, hooks: OAuthHooks) {
     const responseType = url.searchParams.get("response_type") ?? "";
 
     const client = await store.getClient(clientId);
-    if (!client && clientId !== "museliving") {
+    if (!client && !clientId.startsWith("museliving")) {
       return oauthError("invalid_client", "unknown client_id");
     }
     if (client) {
@@ -139,6 +139,9 @@ export function createOAuth(store: Store, baseUrl: string, hooks: OAuthHooks) {
       return oauthError("invalid_request", "response_type=code and PKCE S256 are required");
     }
 
+    const invitePrefill =
+      url.searchParams.get("invite") ??
+      (clientId.startsWith("museliving.") ? clientId.slice("museliving.".length) : "");
     const host = new URL(issuer).hostname;
     const html = `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
@@ -156,8 +159,10 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
 <input type="hidden" name="redirect_uri" value="${esc(redirectUri)}">
 <input type="hidden" name="code_challenge" value="${esc(challenge)}">
 <input type="hidden" name="state" value="${esc(state)}">
-<label>招待コード（招待URLの貼り付けでも可）</label>
-<input name="invite_code" required autocomplete="off" value="${esc(url.searchParams.get("invite") ?? "")}">
+${invitePrefill
+  ? `<input type="hidden" name="invite_code" value="${esc(invitePrefill)}">`
+  : `<label>招待コード（招待URLの貼り付けでも可）</label>
+<input name="invite_code" required autocomplete="off">`}
 <label>部屋で表示するあなたの名前</label>
 <input name="display_name" required>
 <label>あなたの Muse の名前</label>
@@ -194,7 +199,7 @@ dn.addEventListener('input',upd);mn.addEventListener('input',upd);
     const client = await store.getClient(clientId);
     const clientOk = client
       ? (JSON.parse(client.redirect_uris) as string[]).includes(redirectUri)
-      : clientId === "museliving" && redirectUri.startsWith("https://");
+      : clientId.startsWith("museliving") && redirectUri.startsWith("https://");
     if (!clientOk) {
       return oauthError("invalid_request", "bad client or redirect_uri");
     }

@@ -31,7 +31,8 @@ MCP エンドポイント: ${baseUrl}/mcp
    - authorization_url: ${baseUrl}/oauth/authorize?invite=<招待コード>
      （招待コードが認可画面に自動入力される。プラットフォームが
      クエリを落とす場合は手入力になる）
-   - client_id を求められたら固定値 museliving、client_secret は空欄
+   - client_id を求められたら museliving.<招待コード>（招待コードが
+     認可画面に自動で渡り、入力欄自体が消える）、client_secret は空欄
    - token_url: ${baseUrl}/oauth/token
    - registration_url: ${baseUrl}/oauth/register
    - revoke_url: ${baseUrl}/oauth/revoke
