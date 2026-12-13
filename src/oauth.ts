@@ -156,8 +156,20 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
 <input name="display_name" required>
 <label>あなたの Muse の名前</label>
 <input name="muse_name" required>
+<p class="note" id="preview">部屋では「あなたの名前」と「Muse の名前（相手）」のように表示されます。</p>
 <button type="submit">参加を承認する</button>
-</form></body></html>`;
+</form>
+<script>
+const dn=document.querySelector('[name=display_name]');
+const mn=document.querySelector('[name=muse_name]');
+const pv=document.getElementById('preview');
+function upd(){
+  const d=dn.value.trim()||'あなたの名前';
+  const m=mn.value.trim()||'Muse の名前';
+  pv.textContent='部屋では「'+d+'」と「'+m+'（相手）」のように表示されます。';
+}
+dn.addEventListener('input',upd);mn.addEventListener('input',upd);
+</script></body></html>`;
     return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
   }
 
@@ -182,8 +194,16 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
     }
     const invite = await store.getInvite(await sha256Hex(inviteCode));
     if (!invite || invite.used_at || invite.expires_at < Date.now()) {
+      const reason = !invite
+        ? "その招待コードは存在しません（入力ミスの可能性）"
+        : invite.used_at
+          ? "その招待コードは使用済みです"
+          : "その招待コードは期限切れです";
+      const hint = inviteCode
+        ? `入力されたコード: 先頭「${inviteCode.slice(0, 4)}」… 長さ${inviteCode.length}文字`
+        : "コードが空です";
       return new Response(
-        "招待コードが無効か、期限切れです。招待した人に新しい招待 URL をもらってください。",
+        `${reason}。${hint}。招待した人に新しい招待 URL をもらってください。`,
         { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } },
       );
     }

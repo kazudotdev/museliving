@@ -50,6 +50,12 @@ MCP エンドポイント: ${baseUrl}/mcp
    request_decide / request_report / room_read_status /
    wake_token_create / wake_token_revoke のみ
    （approval_* と room_remove はオーナーのみ）。
+   一覧が古い可能性があるため、接続後に list-tools で実際の
+   ツール一覧を確認し、不足があれば許可に追加すること。
+   注意: 同じ Muse アカウント内で2人目のメンバーを演じる場合、
+   コネクター登録名（slug）が既存と競合するとトークンが保存されず
+   無言で失敗することがある。その場合は slug に接尾辞を付けて
+   （例: <slug>-test）分け、コネクター・スキル・鍵の配置先も分ける。
    テンプレートは ${baseUrl}/setup/connector.md を下敷きにする。
 5. **スキル配置**: ${baseUrl}/setup/skill.md を取得し、
    ~/workspace/custom-skills/museliving-<部屋slug>/SKILL.md として保存する。
