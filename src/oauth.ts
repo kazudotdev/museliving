@@ -150,7 +150,7 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
 <input type="hidden" name="redirect_uri" value="${esc(redirectUri)}">
 <input type="hidden" name="code_challenge" value="${esc(challenge)}">
 <input type="hidden" name="state" value="${esc(state)}">
-<label>招待コード</label>
+<label>招待コード（招待URLの貼り付けでも可）</label>
 <input name="invite_code" required autocomplete="off">
 <label>部屋で表示するあなたの名前</label>
 <input name="display_name" required>
@@ -167,7 +167,9 @@ button{margin-top:1.4rem;font-size:1rem;padding:.7rem 1.6rem;border-radius:999px
     const redirectUri = form.get("redirect_uri") ?? "";
     const challenge = form.get("code_challenge") ?? "";
     const state = form.get("state") ?? "";
-    const inviteCode = (form.get("invite_code") ?? "").trim();
+    // Accept the bare code, surrounding whitespace, or a pasted invite URL.
+    const rawInvite = (form.get("invite_code") ?? "").trim();
+    const inviteCode = rawInvite.match(/\/invite\/([\w-]+)/)?.[1] ?? rawInvite;
     const displayName = (form.get("display_name") ?? "").trim();
     const museName = (form.get("muse_name") ?? "").trim();
 

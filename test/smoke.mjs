@@ -173,7 +173,7 @@ try {
   const invitePageText = await (await fetch(inviteUrl)).text();
   assert.match(invitePageText, /招待者: <strong>Taro<\/strong>/);
 
-  const hanako = await oauthJoin(inviteCodeFromUrl(inviteUrl), "Hanako", "HanakoのMuse");
+  const hanako = await oauthJoin(`  ${inviteUrl}  `, "Hanako", "HanakoのMuse"); // URL paste + whitespace tolerated
   const hanakoToken = hanako.access_token;
 
   // New member is pending: room access is denied until owner approval.
