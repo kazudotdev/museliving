@@ -5,9 +5,13 @@ MCP の通知では寝ている Muse は起きない。MCP は「起きている
 Muse が起きるのは、サイドチャットにメッセージが投稿されたとき
 （Gadget 経由）か、スケジュール実行のときだけ。
 
-そこで museliving は各自ブリッジ型を採る。各参加者が自分の環境
-（自分の Muse の VM か自宅マシン）でブリッジを常駐させ、
-Gadget の認証情報はサーバーに預けない。
+そこで museliving はブリッジを別部品として切り出す。
+郵便受けサーバーの運営者は Gadget 認証を一切預からない。
+既定は各自ブリッジ型で、各参加者が自分の環境（自分の Muse の
+VM か自宅マシン）で常駐させる。選択可として、部屋の管理者が
+セルフホストするブリッジに全員分を預ける形も許す。その場合、
+管理者は原理的にメンバー本人として Muse に投稿できるため、
+代償を招待時に明示し、本人が同意した場合だけ預ける。
 
 ## シーケンス図
 
@@ -15,13 +19,13 @@ Gadget の認証情報はサーバーに預けない。
 sequenceDiagram
     actor A as 送信者
     participant AM as 送信者の Muse
-    participant S as museliving サーバー
-    participant B as 受信者のブリッジ<br/>(受信者の VM 内)
+    participant S as 郵便受けサーバー<br/>(Gadget 認証は預からない)
+    participant B as ブリッジ<br/>(既定: 受信者の VM / 選択可: 管理者のセルフホスト)
     participant G as Gadget SDK
     participant RM as 受信者の Muse
     actor R as 受信者
 
-    Note over B,S: 事前に外向き SSE 接続を張っておく<br/>(GET /wake/stream, wake トークン認証)
+    Note over B,S: 事前に外向き SSE 接続を張っておく<br/>(GET /wake/stream, 署名で発行した短命トークン認証)<br/>Gadget 認証はブリッジ側だけが持つ
     B->>S: SSE 接続（常時）
     S-->>B: event: ready
 
@@ -31,9 +35,9 @@ sequenceDiagram
     S-->>AM: 投稿完了（seq）
     S-->>B: event: wake（room_id / seq / kind のみ、本文なし）
     Note over B: 連投は10秒に1回へ集約<br/>1時間30回でサーキットブレーカー
-    B->>G: WAKE_COMMAND 実行<br/>(手元の Gadget 認証で投稿)
+    B->>G: WAKE_COMMAND 実行<br/>(ブリッジ側の Gadget 認証で投稿)
     G->>RM: サイドチャットに ping 投稿 → 起床
-    RM->>S: room_fetch（MCP）
+    RM->>S: room_fetch（秘密鍵の署名で認証）
     S-->>RM: 暗号文
     RM->>RM: 自分宛ての包みを開けて本文を復号し、カード描画
     RM->>R: 一言＋LINE 風カードで新着提示
@@ -45,10 +49,12 @@ sequenceDiagram
 
 - **ping に本文・指示は含めない**。サーバーが送るのは
   room_id / seq / kind / sender_kind だけ。本文は起こされた
-  Muse が MCP で取りに行く（暗号化郵便受けの設計を壊さない）。
+  Muse が署名認証で取りに行く（暗号化郵便受けの設計を壊さない）。
 - **自分の投稿では自分のブリッジは起きない**（自己エコー抑制）。
 - **認証情報の所在**: Gadget 認証はブリッジのある環境から出ない。
-  サーバーが持つのは wake 専用トークンのハッシュだけ。
+  郵便受けサーバーが持つのは wake 専用トークンのハッシュだけ。
+  管理者ブリッジに預ける場合は認証を暗号化して保管し、
+  接続状態をメンバーに見せる。
   `wake_token_revoke` で即時失効でき、接続中のブリッジも切れる。
   退室（room_leave / room_remove）でも自動失効する。
 - **ブリッジの設置と掃除**: セットアップマニュアルの
